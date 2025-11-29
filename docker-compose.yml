@@ -1,0 +1,33 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      target: production
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./app_data/uploads:/app/app_data/uploads
+    environment:
+      - UPLOAD_DIR=/app/app_data/uploads
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-25}
+      - DEFAULT_AIR_DENSITY=${DEFAULT_AIR_DENSITY:-1.225}
+      - DEFAULT_WIND_SPEED=${DEFAULT_WIND_SPEED:-10.0}
+    env_file:
+      - path: .env
+        required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      target: production
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
