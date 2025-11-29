@@ -6,8 +6,57 @@ A full-stack playground that lets you upload pinewood derby STL files, orient th
 
 - Python 3.11+
 - Node.js 18+
+- Docker and Docker Compose (optional, for containerized deployment)
 
-## Backend Setup
+## Quick Start with Docker
+
+The easiest way to run the full stack is with Docker Compose:
+
+```bash
+# Start both backend and frontend
+docker compose up
+
+# Or run in detached mode
+docker compose up -d
+```
+
+Once running:
+- Frontend: http://localhost:3000
+- Backend API: http://localhost:8000
+
+To rebuild images after code changes:
+
+```bash
+docker compose build
+docker compose up
+```
+
+To stop the services:
+
+```bash
+docker compose down
+```
+
+### Docker Environment Configuration
+
+Copy `.env.example` to `.env` to customize settings:
+
+```bash
+cp .env.example .env
+```
+
+The Docker setup automatically:
+- Mounts `app_data/uploads` for persistent file storage
+- Passes environment variables from `.env` to containers
+- Configures nginx to proxy `/api/` requests to the backend
+
+### Multi-Architecture Support
+
+The Docker images support both `amd64` (Linux, Windows) and `arm64` (Apple Silicon) architectures.
+
+## Local Development
+
+### Backend Setup
 
 ```bash
 cd backend
@@ -17,7 +66,7 @@ pip install -e .[dev]
 uvicorn app.main:app --reload --port 8000
 ```
 
-## Frontend Setup
+### Frontend Setup
 
 ```bash
 cd frontend
