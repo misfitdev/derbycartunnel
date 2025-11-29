@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 .env.*
+!.env.example
 .DS_Store
 app_data/uploads/*
 !app_data/uploads/.gitkeep
