@@ -1,0 +1,35 @@
+{
+  "name": "will-it-race",
+  "main": "edge/worker.ts",
+  "compatibility_date": "2026-06-10",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "pinewood.dadcave.net", "custom_domain": true },
+  ],
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/share", "/api/share/*"],
+  },
+  "r2_buckets": [
+    { "binding": "REPLAYS", "bucket_name": "will-it-race-replays" },
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "CAPACITY", "class_name": "ReplayCapacity" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReplayCapacity"] }],
+  "ratelimits": [
+    {
+      "name": "SHARE_WRITES",
+      "namespace_id": "17623",
+      "simple": { "limit": 4, "period": 60 },
+    },
+    {
+      "name": "SHARE_READS",
+      "namespace_id": "17624",
+      "simple": { "limit": 60, "period": 60 },
+    },
+  ],
+  "vars": { "MAX_REPLAY_BYTES": "8000000000" },
+}

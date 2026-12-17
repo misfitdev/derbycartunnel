@@ -1,0 +1,30 @@
+{
+  "name": "pinewood-cfd-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.160.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^22.7.4",
+    "@types/react": "^18.2.37",
+    "@types/react-dom": "^18.2.15",
+    "@types/three": "^0.169.0",
+    "@vitejs/plugin-react": "^5.1.1",
+    "@webgpu/types": "^0.1.74",
+    "esbuild": "^0.27.0",
+    "prettier": "^3.10.2",
+    "typescript": "^5.3.3",
+    "vite": "^7.2.4"
+  }
+}

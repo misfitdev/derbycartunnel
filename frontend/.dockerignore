@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# IDE
+.idea/
+.vscode/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Environment files
+.env
+.env.*
+
+# Git
+.git/
+.gitignore
+
+# Docker (exclude Dockerfile but keep nginx.conf which is needed)
+Dockerfile
+.dockerignore
+test-results/

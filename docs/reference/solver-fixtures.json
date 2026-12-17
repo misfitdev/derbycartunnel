@@ -1,0 +1,242 @@
+[
+  {
+    "name": "Uncut block",
+    "geometryHash": "9d25336b19c47d100538588f6f136a74bfc6bd61ffa332bf1ee767deae362a1d",
+    "native": {
+      "area": 0.0020058020782470704,
+      "drag": 0.0011966837444877835,
+      "finishSeconds": 2.732179867171043
+    },
+    "wasm": {
+      "area": 0.0020058020782470704,
+      "drag": 0.001196683744486902,
+      "finishSeconds": 2.732179867171015
+    },
+    "snapshotGzipBytes": 235169,
+    "trajectories": 88
+  },
+  {
+    "name": "Wedge",
+    "geometryHash": "1cdec6425640988338d3983c5cac366343f9f663d72f11d5b1cb6895da752158",
+    "native": {
+      "area": 0.0014850201416015626,
+      "drag": 0.0006582203015457772,
+      "finishSeconds": 2.7029788530444305
+    },
+    "wasm": {
+      "area": 0.0014850201416015626,
+      "drag": 0.0006582203015454385,
+      "finishSeconds": 2.702978853044425
+    },
+    "snapshotGzipBytes": 221128,
+    "trajectories": 80
+  },
+  {
+    "name": "Curved racer",
+    "geometryHash": "d17801a717ffb01258b0640c1ca2a7415d35fb40cd9b91f787d8d58f416a3333",
+    "native": {
+      "area": 0.0020815429349849003,
+      "drag": 0.0008108134698311062,
+      "finishSeconds": 2.711121608106456
+    },
+    "wasm": {
+      "area": 0.0020815429349849003,
+      "drag": 0.0008108134698305872,
+      "finishSeconds": 2.711121608106439
+    },
+    "snapshotGzipBytes": 209783,
+    "trajectories": 77
+  },
+  {
+    "name": "Dream car",
+    "geometryHash": "8bf0cd1a69b55a79962841c2ee7a83ae1769def3bf613dd6015398654f868d50",
+    "native": {
+      "area": 0.00033877267456054684,
+      "drag": 0.00015357774705085193,
+      "finishSeconds": 2.678354644594412
+    },
+    "wasm": {
+      "area": 0.00033877267456054684,
+      "drag": 0.00015357774705085207,
+      "finishSeconds": 2.6783546445944126
+    },
+    "snapshotGzipBytes": 287608,
+    "trajectories": 106
+  },
+  {
+    "name": "Kit racer",
+    "geometryHash": "f57081dbbffb6a55dcf24cb3ec5c8803b0900fcacb760279326881d495072fc3",
+    "native": {
+      "area": 0.0010052606964111328,
+      "drag": 0.0004464516314006101,
+      "finishSeconds": 2.6923408121727914
+    },
+    "wasm": {
+      "area": 0.0010052606964111328,
+      "drag": 0.00044645163140070076,
+      "finishSeconds": 2.6923408121727914
+    },
+    "snapshotGzipBytes": 303036,
+    "trajectories": 106
+  },
+  {
+    "name": "Parachute",
+    "geometryHash": "96bc048bdcc981ffb5ed884e6e32968eeeb503247e11d9a3111a8d2d21142c96",
+    "native": {
+      "area": 0.005804332731535309,
+      "drag": 0.0020931898421249076,
+      "finishSeconds": 2.786981657404845
+    },
+    "wasm": {
+      "area": 0.005804332731535309,
+      "drag": 0.0020931898421248803,
+      "finishSeconds": 2.7869816574048443
+    },
+    "snapshotGzipBytes": 307602,
+    "trajectories": 115
+  },
+  {
+    "name": "Sneaker",
+    "geometryHash": "be1ab9884ca2b02947175c1aede6f4294a7144f2e591e4f397132f92418af46c",
+    "native": {
+      "area": 0.005255966029222738,
+      "drag": 0.0017095337324699548,
+      "finishSeconds": 2.7596751311437937
+    },
+    "wasm": {
+      "area": 0.005255966029222738,
+      "drag": 0.0017095337324697529,
+      "finishSeconds": 2.7596751311437773
+    },
+    "snapshotGzipBytes": 250922,
+    "trajectories": 93
+  },
+  {
+    "name": "Rubber duck",
+    "geometryHash": "0441d556c2967e8f1c85135dcd5222dd59ab8056e26d973a9e3097cea2dccf9f",
+    "native": {
+      "area": 0.006711533528243192,
+      "drag": 0.002023861376001345,
+      "finishSeconds": 2.7790403744496004
+    },
+    "wasm": {
+      "area": 0.006711533528243192,
+      "drag": 0.0020238613760016674,
+      "finishSeconds": 2.7790403744496093
+    },
+    "snapshotGzipBytes": 275099,
+    "trajectories": 104
+  },
+  {
+    "name": "Sprinkle donut",
+    "geometryHash": "9301ead27586502ab3ece66f5b340c2aed4370e59acb86ae7a348b2471a30163",
+    "native": {
+      "area": 0.0027003312038541842,
+      "drag": 0.0009884248135577248,
+      "finishSeconds": 2.7220533471894783
+    },
+    "wasm": {
+      "area": 0.0027003312038541842,
+      "drag": 0.0009884248135577374,
+      "finishSeconds": 2.7220533471894828
+    },
+    "snapshotGzipBytes": 243789,
+    "trajectories": 96
+  },
+  {
+    "name": "Beach ball",
+    "geometryHash": "512715da65223ca3e2518112748e2cb09e9b8bdf740f146e404a14b38a7374ca",
+    "native": {
+      "area": 0.0059430851307924895,
+      "drag": 0.002047237119893606,
+      "finishSeconds": 2.7808193158401804
+    },
+    "wasm": {
+      "area": 0.0059430851307924895,
+      "drag": 0.0020472371198933096,
+      "finishSeconds": 2.780819315840168
+    },
+    "snapshotGzipBytes": 260815,
+    "trajectories": 102
+  },
+  {
+    "name": "Parachute",
+    "geometryHash": "78eb54504f375e618d05e38288f9849ea52d71787fc6b34cc42da1fef2016f1f",
+    "native": {
+      "area": 0.02152748427632504,
+      "drag": 0.00734625087436483,
+      "finishSeconds": 3.126772435205647
+    },
+    "wasm": {
+      "area": 0.02152748427632504,
+      "drag": 0.0073462508743636565,
+      "finishSeconds": 3.1267724352055657
+    },
+    "snapshotGzipBytes": 238109,
+    "trajectories": 116
+  },
+  {
+    "name": "Sneaker",
+    "geometryHash": "3d6ee7b55d4ff7ffc763a6ee7ca906dd63512bdc1302218389a613416fd342b2",
+    "native": {
+      "area": 0.004676511268615723,
+      "drag": 0.0014616714969837347,
+      "finishSeconds": 2.7461134777238945
+    },
+    "wasm": {
+      "area": 0.004676511268615723,
+      "drag": 0.0014616715302332836,
+      "finishSeconds": 2.7461134796468545
+    },
+    "snapshotGzipBytes": 268566,
+    "trajectories": 94
+  },
+  {
+    "name": "Rubber duck",
+    "geometryHash": "a91e292e34c39af66842b6b87ef2b7abb693a88736f7ae4eed3b73acae222109",
+    "native": {
+      "area": 0.009736066894531251,
+      "drag": 0.002716739190404052,
+      "finishSeconds": 2.818733262335188
+    },
+    "wasm": {
+      "area": 0.009736066894531251,
+      "drag": 0.0027167391904036236,
+      "finishSeconds": 2.818733262335162
+    },
+    "snapshotGzipBytes": 271418,
+    "trajectories": 105
+  },
+  {
+    "name": "Sprinkle donut",
+    "geometryHash": "f02c2e44584b1a72a0e68debab74e44f2f36ad6aff95d7e2f7298caa786754fe",
+    "native": {
+      "area": 0.018190004211425782,
+      "drag": 0.007015724216767892,
+      "finishSeconds": 3.094488754865119
+    },
+    "wasm": {
+      "area": 0.018190004211425782,
+      "drag": 0.007015724216766458,
+      "finishSeconds": 3.094488754865024
+    },
+    "snapshotGzipBytes": 205825,
+    "trajectories": 90
+  },
+  {
+    "name": "Beach ball",
+    "geometryHash": "099615066ac26d0a48df94fa910d1b233114c6e3e47f9a684d896adb62b03082",
+    "native": {
+      "area": 0.021631586242675784,
+      "drag": 0.0068188597257693665,
+      "finishSeconds": 3.0803249558687007
+    },
+    "wasm": {
+      "area": 0.021631586242675784,
+      "drag": 0.006818859725768389,
+      "finishSeconds": 3.080324955868619
+    },
+    "snapshotGzipBytes": 245990,
+    "trajectories": 96
+  }
+]

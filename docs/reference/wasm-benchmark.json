@@ -1,0 +1,19 @@
+{
+  "node": "v26.15.0",
+  "cpp": {
+    "projectionMs": 1.095,
+    "collisionMs": 1.656,
+    "peakWasmMemory": 16777216,
+    "wasmBytes": 21593,
+    "gzipBytes": 9674
+  },
+  "rust": {
+    "projectionMs": 0.935,
+    "collisionMs": 0.429,
+    "peakWasmMemory": 16908288,
+    "wasmBytes": 18845,
+    "gzipBytes": 7711
+  },
+  "differingPixels": 0,
+  "maxPopulationError": 0
+}

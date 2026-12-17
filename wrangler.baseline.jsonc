@@ -1,0 +1,8 @@
+{
+  "name": "will-it-race-preview",
+  "compatibility_date": "2026-06-10",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./frontend/.wrangler/baseline",
+  },
+}
