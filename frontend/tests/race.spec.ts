@@ -870,3 +870,46 @@ test("the uncut block shows pressure inside its flat nose at the finish", async 
   }, image.toString("base64"));
   expect(warmth).toBeGreaterThan(40);
 });
+
+test("a detailed STL leaves Photo finish responsive when the results appear", async ({
+  page,
+}) => {
+  test.setTimeout(45000);
+  await page.goto("/#race");
+  // 95,052 triangles, comparable to a detailed 3D-print export.
+  const body = new Mesh(new BoxGeometry(170, 45, 34, 89, 89, 89));
+  const stl = new STLExporter().parse(body, { binary: true });
+  await page.getByLabel("Race STLs").setInputFiles({
+    name: "detailed.stl",
+    mimeType: "model/stl",
+    buffer: Buffer.from(stl.buffer),
+  });
+  await expect(page.getByLabel("Red Track", { exact: true })).toHaveValue("10");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Play").click();
+  await button("Pause").waitFor();
+  // Measure event-loop stalls separately from solver and playback duration.
+  await page.evaluate(() => {
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      if (now - last > 2000) document.body.dataset.stall = String(now - last);
+      last = now;
+      if (document.querySelector(".race-result")) clearInterval(timer);
+    }, 50);
+  });
+  await button("Compare results").waitFor();
+  await button("Photo finish").click();
+  await expect(button("Photo finish")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("body")).not.toHaveAttribute("data-stall", /.+/);
+  const shadow = page.getByRole("img", { name: /Front shadow of detailed/ });
+  await expect
+    .poll(() =>
+      shadow.evaluate(
+        (canvas: HTMLCanvasElement) =>
+          canvas.getContext("2d")!.getImageData(160, 80, 1, 1).data[3],
+      ),
+    )
+    .toBeGreaterThan(0);
+});

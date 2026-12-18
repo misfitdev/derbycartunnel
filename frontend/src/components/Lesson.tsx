@@ -23,10 +23,13 @@ export function Shadow({
     const bottom = car.model.geometry.boundingBox!.min.z;
     ctx.clearRect(0, 0, 320, 144);
     ctx.fillStyle = car.color;
-    ctx.beginPath();
+    const x = (j: number) => 160 + scale * p.getY(j);
+    const y = (j: number) => 136 - scale * (p.getZ(j) - bottom);
+    // Appending every triangle to one Canvas path can take seconds on a
+    // detailed STL. Bound path complexity without dropping any faces.
+    const batch = 128 * 3;
     for (let i = 0; i < p.count; i += 3) {
-      const x = (j: number) => 160 + scale * p.getY(j);
-      const y = (j: number) => 136 - scale * (p.getZ(j) - bottom);
+      if (i % batch === 0) ctx.beginPath();
       // Match winding so overlapping parts add to the shadow.
       const forward =
         (x(i + 1) - x(i)) * (y(i + 2) - y(i)) >
@@ -35,8 +38,8 @@ export function Shadow({
       for (const j of forward ? [i + 1, i + 2] : [i + 2, i + 1])
         ctx.lineTo(x(j), y(j));
       ctx.closePath();
+      if ((i + 3) % batch === 0 || i + 3 === p.count) ctx.fill();
     }
-    ctx.fill();
   }, [car.model, car.color, scale]);
   return (
     <canvas
