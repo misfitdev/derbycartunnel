@@ -144,11 +144,19 @@ strong {
   gap: 15px;
   justify-content: center;
   border: 1px dashed #527284;
-  background: #172b38;
-  padding: 12px;
+  background: transparent;
+  padding: 6px;
   border-radius: 8px;
   margin: 14px 0 11px;
   font-weight: 550;
+}
+.first-look {
+  padding: 14px 18px 0;
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.first-look strong {
+  color: var(--cyan);
 }
 .file small {
   display: block;
@@ -948,4 +956,49 @@ summary {
   background: var(--bg);
   color: var(--cyan);
   border: 1px solid #477683;
+}
+
+.trial-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 12px;
+}
+.trial-actions button {
+  min-height: 28px;
+}
+.wind-buttons button[aria-expanded="true"] {
+  border-color: var(--cyan);
+  background: #19333e;
+}
+.panel .wind-tip {
+  margin: 10px 16px;
+  font-size: 14px;
+}
+#tunnel-pressure {
+  scroll-margin-bottom: 16px;
+}
+#tunnel-pressure canvas {
+  max-width: 560px;
+  margin-inline: auto;
+}
+#tunnel-pressure .pressure-legend {
+  margin-inline: auto;
+}
+#tunnel-pressure p {
+  margin-inline: auto;
+  max-width: 70ch;
+}
+.chart .race-tools,
+.baseline .race-tools {
+  margin-top: 10px;
+}
+@media (max-width: 1050px) {
+  .wind-buttons {
+    top: 62px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    left: 12px;
+  }
 }

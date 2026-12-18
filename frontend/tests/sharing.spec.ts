@@ -87,7 +87,7 @@ test("private sharing is opt-in and reopens encrypted airflow without recalculat
     timeout: 15_000,
   });
   await expect(
-    recipient.getByRole("button", { name: "Air pressure", exact: true }),
+    recipient.getByRole("button", { name: "Pressure slice", exact: true }),
   ).toBeVisible();
   await recipient
     .getByRole("button", { name: "Race this model", exact: true })

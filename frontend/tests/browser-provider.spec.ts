@@ -32,7 +32,9 @@ test("the browser races built-in models without a simulation API", async ({
   await expect(
     page.getByText(/The open bowl faces the oncoming air/),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Air pressure", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Surface pressure", exact: true })
+    .click();
   await page.getByLabel("Pressure slices").check();
   await expect(page.locator(".pressure-slice canvas")).toHaveCount(2, {
     timeout: 20_000,
@@ -85,7 +87,7 @@ endsolid model`);
     await page.getByRole("button", { name: /Run simulation/ }).click();
     await expect(page.locator(".pressure-slice canvas")).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Air pressure", exact: true }),
+      page.getByRole("button", { name: "Pressure slice", exact: true }),
     ).toBeVisible({ timeout: 20_000 });
   }
   await run();
@@ -110,7 +112,7 @@ test("saved experiments reopen after refresh without solving again", async ({
   await page.getByLabel("Saved experiments").selectOption({ index: 1 });
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Air pressure", exact: true }),
+    page.getByRole("button", { name: "Pressure slice", exact: true }),
   ).toBeVisible();
 });
 

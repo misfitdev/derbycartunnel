@@ -1,18 +1,26 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { BufferGeometry } from "three";
 import { origin } from "../lib/airfield";
-import { dynamicPressure, pressureColor, pressureLimit } from "../lib/pressure";
+import {
+  dynamicPressure,
+  pressureColor,
+  pressureLimit,
+  racePressureLimit,
+} from "../lib/pressure";
 import type { PressureField } from "../lib/types";
 
-export function PressureLegend() {
+export function PressureLegend({ race = false }: { race?: boolean }) {
+  const limit = race ? racePressureLimit : pressureLimit;
   return (
     <div
       className="pressure-legend"
       aria-label="Pressure difference scale in pascals"
     >
-      <span>−{pressureLimit} Pa · lower</span>
+      <span>Less push · −{limit} Pa or less</span>
       <i />
-      <span>+{pressureLimit} Pa · higher</span>
+      <span>0 Pa · incoming air</span>
+      <i />
+      <span>More push · +{limit} Pa or more</span>
     </div>
   );
 }
@@ -23,12 +31,14 @@ export function PressureSlice({
   density,
   frame = 0,
   raceGeometry,
+  onClose,
 }: {
   field: PressureField;
   speed: number;
   density: number;
   frame?: number;
   raceGeometry?: BufferGeometry;
+  onClose?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [width, height] = field.sliceSize;
@@ -78,7 +88,12 @@ export function PressureSlice({
       Math.min(frame, bytes.length / (width * height) - 1) * width * height;
     for (let i = 0; i < width * height; i++) {
       const n = bytes.charCodeAt(start + i);
-      ctx.fillStyle = n ? pressureColor((q * (n - 128) * 4) / 127) : "#101721";
+      ctx.fillStyle = n
+        ? pressureColor(
+            (q * (n - 128) * 4) / 127,
+            outline ? racePressureLimit : pressureLimit,
+          )
+        : "#101721";
       ctx.fillRect(i % width, Math.floor(i / width), 1, 1);
     }
     if (outline) {
@@ -93,7 +108,16 @@ export function PressureSlice({
   }, [width, height, field, speed, density, frame, outline, resolution]);
   return (
     <section className="flow pressure-slice">
-      <h2>Air pressure · center slice</h2>
+      {!outline && (
+        <div className="row">
+          <h2 tabIndex={-1}>Air pressure · center slice</h2>
+          {onClose && (
+            <button className="link" onClick={onClose}>
+              Back to model
+            </button>
+          )}
+        </div>
+      )}
       <canvas
         ref={canvas}
         width={width * resolution}
@@ -104,12 +128,15 @@ export function PressureSlice({
             : "Estimated pressure difference from incoming flow"
         }
       />
-      <PressureLegend />
-      {outline && (
-        <small>
-          The blue outline traces a cut through the middle of the car. Colors
-          show estimated pressure in the air around that cut.
-        </small>
+      {!outline && (
+        <>
+          <PressureLegend />
+          <p>
+            Orange means air pushes harder than the incoming air. Purple means
+            it pushes less. The dark shape shows where the slice cuts through
+            the model.
+          </p>
+        </>
       )}
     </section>
   );

@@ -92,8 +92,12 @@ export async function builtInReplay(
     response.headers.get("content-type")?.includes("text/html")
   )
     return;
+  // Vite serves .json.gz with HTTP gzip encoding, which fetch decodes.
+  // Static hosts can instead return the original gzip file.
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return new Response(bytes).json();
   return new Response(
-    response.body.pipeThrough(new DecompressionStream("gzip")),
+    new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")),
   ).json();
 }
 
@@ -138,13 +142,27 @@ export async function saveExperiment(
   label: string,
   result: Result,
 ) {
-  const storage = await db();
   const id =
     (await replayKey(await model.file.arrayBuffer(), settings)) +
     "_" +
     settings.speed +
     "_" +
     settings.density;
+  await storeExperiment({
+    id,
+    label,
+    setup: { ...settings, file: model.file },
+    result,
+  });
+  return id;
+}
+
+export async function storeExperiment(
+  record: SavedExperiment,
+  restoring = false,
+) {
+  const storage = await db();
+  const { id } = record;
   return new Promise<void>((resolve, reject) => {
     const transaction = storage.transaction("saved", "readwrite");
     transaction.oncomplete = () => resolve();
@@ -158,13 +176,7 @@ export async function saveExperiment(
         reject(Error("Remove a saved experiment before saving another."));
         transaction.abort();
       } else {
-        const record: SavedExperiment = {
-          id,
-          label,
-          setup: { ...settings, file: model.file },
-          result,
-        };
-        store.put(record, id);
+        if (!restoring || !existing.result) store.put(record, id);
       }
     };
   });

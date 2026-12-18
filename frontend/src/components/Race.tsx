@@ -11,6 +11,8 @@ import type { Result } from "../lib/types";
 import { PressureLegend, PressureSlice } from "./PressureSlice";
 import { parse } from "../lib/model";
 import {
+  defaults,
+  type Tuning,
   airDrag,
   finish,
   foot,
@@ -19,6 +21,7 @@ import {
   resistance,
   type Lane,
 } from "../lib/race";
+import { pitch, drop } from "../lib/racePhysics";
 import { raceScene, type RaceCamera, type TrackSide } from "../lib/raceScene";
 import {
   trackNames,
@@ -36,13 +39,15 @@ import {
 } from "./RaceTelemetry";
 import { Shadow } from "./Lesson";
 import { loadLineup, saveLineup } from "../lib/raceLineup";
+import { CarTuning, axleGeometry, setupText } from "./CarTuning";
+import { raceLesson, raceChange } from "../lib/raceSummary";
 import "./race.css";
 
-export type RaceRequest = { entries: Entry[]; inspect: boolean };
+export type RaceRequest = { entries: Entry[]; speeds: number[] };
 
 const shapeObservations: Record<string, string> = {
   Parachute:
-    "The open bowl faces the oncoming air. Turn on air pressure at the start of the flat and compare the inside of the bowl with the other racer's nose.",
+    "The open bowl faces the oncoming air. Turn on Surface pressure at the start of the flat and compare the inside of the bowl with the other racer's nose.",
   "Uncut block":
     "The block presents a broad, flat face to the air. In the wind tunnel, compare its front shadow with a lower design.",
   Wedge:
@@ -77,6 +82,7 @@ const cameras: RaceCamera[] = [
   "Photo finish",
 ];
 const trackSides: TrackSide[] = ["left", "right"];
+const laneSides: TrackSide[] = ["right", "left"];
 const rates = [0.125, 0.25, 0.5, 1, 2];
 const rateLabels = ["⅛×", "¼×", "½×", "1×", "2×"];
 
@@ -88,8 +94,10 @@ function Track({
   side,
   flow,
   overlay,
+  tipped,
 }: {
   entries: TrackRacer[];
+  tipped: boolean[];
   lanes: Lane[];
   playback: Playback;
   camera: RaceCamera;
@@ -127,9 +135,10 @@ function Track({
           camera,
           !seeking,
           side,
+          tipped,
         );
       }),
-    [entries, lanes, playback, camera, side, flow, overlay],
+    [entries, lanes, playback, camera, side, flow, overlay, tipped],
   );
   return (
     <div className="track-window" ref={host}>
@@ -203,6 +212,16 @@ export function Race({
       }),
     [options, ids],
   );
+  const [settings, setSettings] = useState<Partial<Record<TrackName, Tuning>>>(
+    {},
+  );
+  const tuning = (track: TrackName) => settings[track] ?? defaults;
+  const canRace = selected.some(({ track }) => tuning(track).balance >= 0);
+  const tipped = useMemo(
+    () =>
+      selected.map(({ track }) => (settings[track] ?? defaults).balance < 0),
+    [selected, settings],
+  );
   const lineupState = useRef({ ids, options, request });
   const lineupTouched = useRef(false);
   lineupState.current = { ids, options, request };
@@ -230,7 +249,10 @@ export function Race({
           return;
         const restored = [...initial.options];
         const choices: Partial<Record<TrackName, number>> = {};
-        saved.forEach(({ track, ...entry }) => {
+        setSettings(
+          Object.fromEntries(saved.map((car) => [car.track, car.tuning])),
+        );
+        saved.forEach(({ track, tuning: _tuning, ...entry }) => {
           let index = restored.findIndex((item) => item.model === entry.model);
           if (index < 0) index = restored.push(entry) - 1;
           choices[track] = index;
@@ -255,7 +277,7 @@ export function Race({
   useEffect(() => {
     if (!lineupLoaded) return;
     let active = true;
-    void saveLineup(selected, builtins)
+    void saveLineup(selected, builtins, settings)
       .then(() => {
         if (active) setLineupMessage("");
       })
@@ -268,7 +290,7 @@ export function Race({
     return () => {
       active = false;
     };
-  }, [lineupLoaded, selected, builtins]);
+  }, [lineupLoaded, selected, builtins, settings]);
   const freeTracks = trackNames.filter((track) => ids[track] === undefined);
   const nextTrack =
     freeTracks.includes("Blue") && selected.length === 1
@@ -307,6 +329,7 @@ export function Race({
       track: TrackName;
       name: string;
       model: Entry["model"];
+      tuning: Tuning;
       time: number;
       drag: number;
     }[]
@@ -326,12 +349,16 @@ export function Race({
   const [pressure, setPressure] = useState(false);
   const [overlayLane, setOverlayLane] = useState("all");
   const [showSlice, setShowSlice] = useState(false);
+  const slicePanel = useRef<HTMLElement>(null);
+  const revealSlices = useRef(false);
   const [overlayTime, setOverlayTime] = useState(0);
   const [flowResult, setFlow] = useState<{
     racers: TrackRacer[];
     data: (Result | null)[];
   }>();
-  const [flowStatus, setFlowStatus] = useState("");
+  const compareButton = useRef<HTMLButtonElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const [flowAttempt, retryFlow] = useState(0);
   const [reading, read] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const flow = flowResult?.racers === selected ? flowResult.data : emptyFlow;
@@ -345,7 +372,13 @@ export function Race({
   const lineupLocked = reading || phase !== "ready";
   const standings = lanes
     .map((lane, i) => ({ lane, i }))
+    .filter(({ lane }) => !lane.failed)
     .sort((a, b) => a.lane.time - b.lane.time);
+  const finishers = useMemo(() => lanes.filter((l) => !l.failed), [lanes]);
+  const racingCars = useMemo(
+    () => selected.filter((_, i) => !lanes[i]?.failed),
+    [selected, lanes],
+  );
   const winner = standings[0]?.i ?? 0;
   const runnerUp = standings[1]?.i;
   const first = standings[0]?.lane.time ?? 0;
@@ -354,8 +387,27 @@ export function Race({
   const runner = runnerUp === undefined ? undefined : lanes[runnerUp];
   const tie = !!runner && first.toFixed(3) === runner.time.toFixed(3);
   const narrow = !!runner && !tie && runner.time - first < 0.001;
-  const observation =
+  const winnerSetup = tuning(selected[winner].track);
+  const otherSetup =
+    runnerUp === undefined ? winnerSetup : tuning(selected[runnerUp].track);
+  const differentSetup =
+    winnerSetup.balance !== otherSetup.balance ||
+    winnerSetup.ounces !== otherSetup.ounces;
+  const lesson =
     photo && runnerUp !== undefined
+      ? raceLesson(
+          selected[winner],
+          selected[runnerUp],
+          winnerSetup,
+          otherSetup,
+          axleGeometry(selected[winner].model).wheelbase !==
+            axleGeometry(selected[runnerUp].model).wheelbase,
+        )
+      : undefined;
+  const observation =
+    photo &&
+    runnerUp !== undefined &&
+    selected[winner].model !== selected[runnerUp].model
       ? shapeObservation(selected[winner], selected[runnerUp])
       : undefined;
   const gap = runner ? Math.max(0, finish - runner.position(first)) : 0;
@@ -364,8 +416,35 @@ export function Race({
   const changedCars = photo
     ? selected.flatMap((entry, i) => {
         const previous = previousRace.find((car) => car.track === entry.track);
-        return previous && previous.model !== entry.model
-          ? [{ entry, previous, time: lanes[i].time, drag: referenceDrag[i] }]
+        const now = tuning(entry.track);
+        return previous &&
+          !lanes[i].failed &&
+          (previous.model !== entry.model ||
+            previous.tuning.ounces !== now.ounces ||
+            previous.tuning.balance !== now.balance)
+          ? [
+              {
+                entry,
+                previous,
+                time: lanes[i].time,
+                drag: referenceDrag[i],
+                changes: [
+                  previous.model !== entry.model &&
+                    "changed from " + previous.name + " to " + entry.name,
+                  previous.tuning.ounces !== now.ounces &&
+                    "changed weight from " +
+                      previous.tuning.ounces.toFixed(1) +
+                      " to " +
+                      now.ounces.toFixed(1) +
+                      " oz",
+                  previous.tuning.balance !== now.balance &&
+                    "moved the balance point " +
+                      (now.balance > previous.tuning.balance
+                        ? "forward"
+                        : "back"),
+                ].filter(Boolean),
+              },
+            ]
           : [];
       })
     : [];
@@ -397,13 +476,16 @@ export function Race({
   function rememberRace() {
     if (!lanes.length || (phase !== "done" && phase !== "running")) return;
     setPreviousRace(
-      selected.map(({ track, name, model }, i) => ({
-        track,
-        name,
-        model,
-        time: lanes[i].time,
-        drag: referenceDrag[i],
-      })),
+      selected
+        .map(({ track, name, model }, i) => ({
+          tuning: tuning(track),
+          track,
+          name,
+          model,
+          time: lanes[i].time,
+          drag: referenceDrag[i],
+        }))
+        .filter((_, i) => !lanes[i].failed),
     );
   }
   async function newRace() {
@@ -442,6 +524,13 @@ export function Race({
     });
   }
   const lastRequest = useRef<RaceRequest | null>(null);
+  const [carriedTuning, setCarriedTuning] = useState(false);
+  const hasCustomTuning = selected.some(({ track }) => {
+    const value = tuning(track);
+    return (
+      value.ounces !== defaults.ounces || value.balance !== defaults.balance
+    );
+  });
   useEffect(() => {
     if (!active || !request || request === lastRequest.current || lineupLocked)
       return;
@@ -457,23 +546,39 @@ export function Race({
       return entries.length - 1;
     });
     setOptions(entries);
-    placeCars(next);
-    if (request.inspect) selectCamera("Chase");
+    if (next.length > 1) {
+      const tracks = next.length === 2 ? ["Red", "Blue"] : trackNames;
+      const nextIds = Object.fromEntries(next.map((id, i) => [tracks[i], id]));
+      pick(nextIds);
+      setSettings(
+        Object.fromEntries(
+          Object.entries(settings).filter(([track]) => track in nextIds),
+        ),
+      );
+    } else placeCars(next);
+    setCarriedTuning(next.length > 1 && hasCustomTuning);
   }, [active, request, lineupLocked]);
 
   const needFlow = airflow || pressure;
+  const preparing = selected[flow.length];
+  const missing = selected.filter(
+    (_, i) =>
+      (airflow && !flow[i]?.streamlines?.length) ||
+      (pressure && !flow[i]?.pressure),
+  );
+  const flowStatus = preparing
+    ? `Preparing airflow for ${preparing.track} Track · car ${flow.length + 1} of ${selected.length}`
+    : missing.length
+      ? `Overlay data unavailable for ${missing.map((e) => e.track).join(", ")}.`
+      : "";
   useEffect(() => {
     setFlow(undefined);
-    setFlowStatus("");
     if (!active || !needFlow || !selected.length) return;
     const job = new AbortController();
 
     void (async () => {
       const results: (Result | null)[] = [];
       for (const entry of selected) {
-        setFlowStatus(
-          `Preparing airflow for ${entry.track} Track · car ${results.length + 1} of ${selected.length}`,
-        );
         try {
           results.push(
             await simulation.simulate(
@@ -495,14 +600,9 @@ export function Race({
         if (job.signal.aborted) return;
         setFlow({ racers: selected, data: [...results] });
       }
-      setFlowStatus(
-        results.every((r) => r?.streamlines?.length)
-          ? ""
-          : "Airflow or pressure data is unavailable for one or more lanes.",
-      );
     })();
     return () => job.abort();
-  }, [active, needFlow, selected]);
+  }, [active, needFlow, selected, flowAttempt]);
   useEffect(() => {
     if (!pressure || !showSlice) return;
     let previous = -Infinity;
@@ -518,6 +618,19 @@ export function Race({
       }
     });
   }, [pressure, showSlice, playback]);
+
+  useEffect(() => {
+    if (
+      revealSlices.current &&
+      showSlice &&
+      pressure &&
+      !preparing &&
+      slicePanel.current
+    ) {
+      slicePanel.current.scrollIntoView({ block: "nearest" });
+      revealSlices.current = false;
+    }
+  }, [showSlice, pressure, preparing, fullscreen]);
 
   async function load(files: File[]) {
     if (!files.length || lineupLocked) return;
@@ -567,7 +680,8 @@ export function Race({
     read(false);
   }
   async function race() {
-    if (lineupLocked || !selected.length) return;
+    if (lineupLocked || !canRace) return;
+    setCarriedTuning(false);
     lineupTouched.current = true;
     const job = (abort.current = new AbortController());
     setMessage("");
@@ -592,7 +706,14 @@ export function Race({
         drag.push(entry.drag ?? (await resistance(entry.model, job.signal)));
       }
       setProgress("Calculating finish times…");
-      const data = await recordRace(drag, job.signal);
+      const data = await recordRace(
+        drag.map((d, i) => ({
+          drag: d,
+          tuning: tuning(selected[i].track),
+          ...axleGeometry(selected[i].model),
+        })),
+        job.signal,
+      );
       if (job.signal.aborted) throw Error();
       playback.duration = Math.max(...data.map((l) => l.time));
       setReferenceDrag(drag.map((d) => airDrag(d, 4) * 1000));
@@ -640,16 +761,32 @@ export function Race({
       hud.current?.querySelectorAll(".timers > div").forEach((el, i) => {
         const lane = lanes[i];
         const distance = lane?.position(time) ?? 0;
-        el.querySelector("b")!.textContent =
-          Math.min(time, lane?.time ?? 0).toFixed(3) + " s";
+        const remaining =
+          Math.max(0, finish - distance) * (metric ? 100 : 12 / foot);
+        el.querySelector("b")!.textContent = lane?.failed
+          ? "DNF"
+          : lane && time >= lane.time
+            ? lane.time.toFixed(3) + (lanes.length > 2 ? " s" : " s · Finished")
+            : lane && time >= first
+              ? (remaining < 0.01 ? "<0.01" : remaining.toFixed(2)) +
+                (metric ? " cm left" : " in left")
+              : time.toFixed(3) + " s";
         el.querySelector("small")!.textContent =
+          lane?.failed ??
           speedText((lane?.at(time).v ?? 0) * speedFactors[i], metric) +
-          (scaleSpeed ? " (scale)" : "");
+            (scaleSpeed
+              ? " (scale) · " +
+                speedText(lane?.at(time).v ?? 0, metric) +
+                " actual"
+              : "") +
+            (lanes.length > 2 && lane && time >= lane.time
+              ? " · Finished"
+              : "");
         el.querySelector("i")!.style.width =
           Math.min(100, (100 * distance) / finish) + "%";
       });
     });
-  }, [active, playback, lanes, metric, speedFactors, scaleSpeed]);
+  }, [active, playback, lanes, first, metric, speedFactors, scaleSpeed]);
   useEffect(() => {
     const change = () =>
       setFullscreen(document.fullscreenElement === stage.current);
@@ -693,16 +830,23 @@ export function Race({
         { name: "Starting gate", time: 0 },
         {
           name: "Curved transition",
-          time: Math.min(...lanes.map((l) => l.timeAt(slope))),
+          time: Math.min(...finishers.map((l) => l.timeAt(slope + l.noseToCG))),
         },
         {
           name: "Flat section",
-          time: Math.min(...lanes.map((l) => l.timeAt(flat))),
+          time: Math.min(...finishers.map((l) => l.timeAt(flat + l.noseToCG))),
         },
-        ...lanes.flatMap((lane, i) => [
-          { name: `${selected[i].track} Track peak speed`, time: lane.peak.t },
-          { name: `${selected[i].track} Track finish`, time: lane.time },
-        ]),
+        ...lanes.flatMap((lane, i) =>
+          lane.failed
+            ? []
+            : [
+                {
+                  name: `${selected[i].track} Track peak speed`,
+                  time: lane.peak.t,
+                },
+                { name: `${selected[i].track} Track finish`, time: lane.time },
+              ],
+        ),
       ]
     : [];
   function shortcuts(e: React.KeyboardEvent) {
@@ -725,8 +869,26 @@ export function Race({
   }
 
   if (!active) return null;
+  const queued =
+    lineupLocked && request && request !== lastRequest.current
+      ? request.entries.map((e) => e.name).join(" + ")
+      : "";
+  const tunnel = lastRequest.current;
+  const tunnelSpeeds = tunnel
+    ? [
+        ...new Set(
+          tunnel.speeds.filter((_, i) =>
+            selected.some((car) => car.model === tunnel.entries[i].model),
+          ),
+        ),
+      ]
+    : [];
   const parachute = selected.some(
-    (e) => e.mounted && e.model.demo && e.name === "Parachute",
+    (e) =>
+      (visibleTrack === "all" || visibleTrack === e.track) &&
+      e.mounted &&
+      e.model.demo &&
+      e.name === "Parachute",
   );
   return (
     <section ref={racePanel} className="race" onKeyDown={shortcuts}>
@@ -734,10 +896,20 @@ export function Race({
         <div>
           <h2>Race Simulator</h2>
         </div>
-        <span>32 ft track · 4 ft drop</span>
+        <span>
+          {metric
+            ? finish.toFixed(2) + " m race · " + drop.toFixed(2) + " m drop"
+            : "28 ft 4 in race · " +
+              ((drop * 12) / foot).toFixed(1) +
+              " in drop"}{" "}
+          · {((pitch * 180) / Math.PI).toFixed(1)}° start
+        </span>
       </div>
       <div className="race-setup">
-        <p>Up to four cars · 5 oz each</p>
+        <p>
+          Drag the balance marker toward the rear (left) or front (right).
+          Distances start at the rear axle.
+        </p>
         <button
           className="tool"
           disabled={lineupLocked || !nextTrack}
@@ -753,9 +925,6 @@ export function Race({
           Add a car
         </button>
       </div>
-      {lineupLocked && request && request !== lastRequest.current && (
-        <p role="status">Choose New Race to load your wind tunnel selection.</p>
-      )}
       {lineupMessage && <p role="status">{lineupMessage}</p>}
       <div
         className="race-stage"
@@ -764,7 +933,31 @@ export function Race({
         tabIndex={0}
         aria-label="Race playback. Space plays or pauses. Left and right step. Hold Shift to seek two seconds."
       >
-        <div className="starting-grid" ref={grid}>
+        {fullscreen && (
+          <small className="balance-key">
+            Balance · Rear on the left, front on the right · Distance from rear
+            axle
+          </small>
+        )}
+        {carriedTuning && hasCustomTuning && !lineupLocked && (
+          <div className="race-tools tuning-notice">
+            <span role="status">
+              These lanes kept their previous weight and balance settings.
+            </span>
+            <button
+              onClick={() => {
+                setSettings({});
+                setCarriedTuning(false);
+              }}
+            >
+              Set all to 5 oz{metric && " (141.7 g)"} and center
+            </button>
+            <button onClick={() => setCarriedTuning(false)}>
+              Keep settings
+            </button>
+          </div>
+        )}
+        <div className="starting-grid" aria-disabled={lineupLocked} ref={grid}>
           {selected.map((entry) => {
             const { track } = entry;
             return (
@@ -800,24 +993,32 @@ export function Race({
                     })}
                   </select>
                 </label>
-                <small>
-                  {entry.mounted
-                    ? "Wheels fitted to body"
-                    : "Wheels & axles included"}
-                </small>
+                <CarTuning
+                  entry={entry}
+                  value={tuning(track)}
+                  locked={lineupLocked}
+                  metric={metric}
+                  change={(value) => {
+                    lineupTouched.current = true;
+                    setSettings({ ...settings, [track]: value });
+                  }}
+                />
+
                 {selected.length > 1 && (
                   <button
                     className="remove-car"
+                    title={`Remove car from ${track} Track`}
                     aria-label={`Remove car from ${track} Track`}
                     disabled={lineupLocked}
                     onClick={() => {
                       reset();
                       const next = { ...ids };
                       delete next[track];
+                      setSettings({ ...settings, [track]: undefined });
                       pick(next);
                     }}
                   >
-                    Remove
+                    ×
                   </button>
                 )}
               </div>
@@ -836,10 +1037,17 @@ export function Race({
               </button>
             ))}
           </div>
+          {lineupLocked && (
+            <small className="unlock-hint" role="status">
+              {queued
+                ? "New Race loads " + queued
+                : "New Race unlocks the cars"}
+            </small>
+          )}
           {camera !== "Photo finish" && (
             <div className="race-tools" role="group" aria-label="Track side">
               <span>View from</span>
-              {trackSides.map((value) => (
+              {(selected.length === 1 ? trackSides : laneSides).map((value) => (
                 <button
                   key={value}
                   aria-pressed={side === value}
@@ -880,6 +1088,7 @@ export function Race({
         <div className="track-wrap" ref={hud}>
           <Track
             entries={selected}
+            tipped={tipped}
             lanes={lanes}
             playback={playback}
             camera={camera}
@@ -887,6 +1096,7 @@ export function Race({
             flow={flow}
             overlay={overlay}
           />
+
           <div className="race-hud">
             <span>
               {phase === "ready"
@@ -900,7 +1110,9 @@ export function Race({
                         (tie
                           ? "Photo tie!"
                           : runner
-                            ? selected[winner].track + " wins"
+                            ? selected[winner].track +
+                              " wins · " +
+                              selected[winner].name
                             : first.toFixed(3) + " s")
                       : paused
                         ? "Paused"
@@ -910,7 +1122,9 @@ export function Race({
                             ? "Slow motion"
                             : "Live"}
             </span>
-            <b ref={readout}>0.000 s</b>
+            <b aria-label="Elapsed time" ref={readout}>
+              0.000 s
+            </b>
           </div>
           {document.fullscreenEnabled && (
             <button
@@ -1023,9 +1237,7 @@ export function Race({
                 playing ? "Pause" : phase === "running" ? "Resume" : "Play"
               }
               disabled={
-                phase === "ready"
-                  ? lineupLocked || !selected.length
-                  : !available
+                phase === "ready" ? lineupLocked || !canRace : !available
               }
               onClick={() => (playing ? seek(playback.time) : play())}
               path={playing ? "M6 5h4v14H6zM14 5h4v14h-4z" : "M6 4v16l13-8z"}
@@ -1090,6 +1302,17 @@ export function Race({
             >
               Slow replay
             </button>
+            {photo && !fullscreen && (
+              <button
+                ref={compareButton}
+                onClick={() => {
+                  resultHeading.current?.focus({ preventScroll: true });
+                  resultHeading.current?.scrollIntoView({ block: "start" });
+                }}
+              >
+                Compare results
+              </button>
+            )}
           </div>
           <button
             className="tool reset-race"
@@ -1100,6 +1323,11 @@ export function Race({
             New Race
           </button>
         </div>
+        {queued && (
+          <p className="queued-lineup">
+            Choose New Race to load {queued} from the wind tunnel.
+          </p>
+        )}
         <div className="race-options">
           <label>
             Units{" "}
@@ -1119,13 +1347,13 @@ export function Race({
               aria-pressed={pressure}
               onClick={() => setPressure(!pressure)}
             >
-              Air pressure
+              Surface pressure
             </button>
             <button
               aria-pressed={scaleSpeed}
               onClick={() => setScaleSpeed(!scaleSpeed)}
             >
-              Relative speed <small>({metric ? "4.27 m" : "14 ft"} car)</small>
+              Speed scaled to a {metric ? "4.27 m" : "14 ft"} car
             </button>
           </div>
           {needFlow && (
@@ -1148,21 +1376,110 @@ export function Race({
               </select>
             </label>
           )}
-          {pressure && (
+          {pressure && !fullscreen && (
             <label>
               <input
                 type="checkbox"
                 checked={showSlice}
-                onChange={(e) => setShowSlice(e.target.checked)}
+                onChange={(e) => {
+                  setShowSlice(e.target.checked);
+                  revealSlices.current = e.target.checked;
+                }}
               />{" "}
               Pressure slices
             </label>
           )}
+          {pressure && fullscreen && (
+            <button
+              className="link"
+              onClick={() => {
+                revealSlices.current = true;
+                setShowSlice(true);
+                void document.exitFullscreen();
+              }}
+            >
+              Exit to pressure slices
+            </button>
+          )}
         </div>
+        {needFlow && (
+          <div className="overlay-feedback race-tools">
+            {flowStatus && (
+              <>
+                <span role="status">{flowStatus}</span>
+                {flow.length === selected.length && (
+                  <button onClick={() => retryFlow((n) => n + 1)}>
+                    Retry overlays
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setPressure(false);
+                    setAirflow(false);
+                  }}
+                >
+                  Stop overlays
+                </button>
+              </>
+            )}
+            {airflow && (
+              <span>
+                Airflow · Blue is slower, green matches the wind, yellow and red
+                are faster.
+              </span>
+            )}
+            {pressure && <PressureLegend race />}
+            {pressure && !flowStatus && (
+              <span className="pressure-tip">
+                At rest, 0 Pa. Faster cars push harder.{" "}
+                {parachute
+                  ? "Watch inside the parachute."
+                  : "Watch the nose turn orange."}
+              </span>
+            )}
+          </div>
+        )}
+        <span className="stage-keys">
+          Race focused · Space plays or pauses · ← → step · Shift + ← → skip 2 s
+        </span>
+      </div>
+      <div className="race-analysis">
+        {pressure && showSlice && !fullscreen && (
+          <section className="slice-panel" ref={slicePanel}>
+            <div className="slice-heading">
+              <strong>Center slices · {overlayTime.toFixed(3)} s</strong>
+              <span>
+                {overlayTime === 0
+                  ? "The cars are still. Press Play to see the air push against them."
+                  : "The blue line traces the car. Orange means a harder push, purple a weaker one."}
+              </span>
+            </div>
+            <div className="race-slices">
+              {flow.map(
+                (result, i) =>
+                  result?.pressure &&
+                  (visibleTrack === "all" ||
+                    visibleTrack === selected[i].track) && (
+                    <div key={i}>
+                      <strong style={{ color: trackPaint[selected[i].track] }}>
+                        {selected[i].track} Track · {selected[i].name}
+                      </strong>
+                      <PressureSlice
+                        field={result.pressure}
+                        raceGeometry={selected[i].model.geometry}
+                        speed={lanes[i]?.at(overlayTime).v ?? 0}
+                        density={1.225}
+                      />
+                    </div>
+                  ),
+              )}
+            </div>
+          </section>
+        )}
         <div id="race-data" role="region" aria-label="Race telemetry">
           <RaceTelemetry
-            lanes={available ? lanes : []}
-            racers={selected}
+            lanes={available ? finishers : []}
+            racers={racingCars}
             playback={playback}
             metric={metric}
             seek={seek}
@@ -1178,75 +1495,118 @@ export function Race({
           <div className="race-result">
             <>
               <div>
-                <h2>
-                  {tie
-                    ? "Photo tie!"
-                    : runner
-                      ? "Simulation · " +
-                        selected[winner].track +
-                        " Track wins · " +
-                        selected[winner].name
-                      : selected[winner].name + " · " + first.toFixed(3) + " s"}
-                </h2>
+                <div className="row">
+                  <h2 ref={resultHeading} tabIndex={-1}>
+                    {tie
+                      ? "Photo tie!"
+                      : runner
+                        ? "Simulation · " +
+                          selected[winner].track +
+                          " Track wins · " +
+                          selected[winner].name
+                        : selected[winner].name +
+                          " · " +
+                          first.toFixed(3) +
+                          " s"}
+                  </h2>
+                  <button
+                    className="link"
+                    onClick={() => {
+                      compareButton.current?.focus({ preventScroll: true });
+                      hud.current?.scrollIntoView({ block: "start" });
+                    }}
+                  >
+                    Back to replay
+                  </button>
+                </div>
                 <p>
                   {tie
-                    ? "The two fastest times match to the nearest millisecond."
+                    ? `${selected[winner].track} and ${selected[runnerUp!].track} matched to the nearest millisecond.`
                     : narrow
-                      ? "The first nose crossed less than one millisecond ahead. A run this close gives us very little reason to favor either shape."
+                      ? `${selected[winner].track} finished less than one millisecond ahead of ${selected[runnerUp!].track}.`
                       : runnerUp === undefined
-                        ? "Add another car to compare performance."
-                        : `${selected[runnerUp].name} had ${(gap * (metric ? 100 : 12 / foot)).toFixed(2)} ${metric ? "cm" : "in"} to go when the winner crossed.`}
+                        ? lanes.length > 1
+                          ? selected[winner].track + " Track finished alone."
+                          : "Add another car to compare performance."
+                        : `${selected[winner].track} finished ${((runner!.time - first) * 1000).toFixed(2)} ms ahead of ${selected[runnerUp].track}. ${selected[runnerUp].track} had ${(gap * (metric ? 100 : 12 / foot)).toFixed(2)} ${metric ? "cm" : "in"} to go when the winner crossed.`}
                 </p>
+                {selected.map(
+                  ({ track }, i) =>
+                    tuning(track).ounces > 5 && (
+                      <p className="warning" key={track}>
+                        {i === winner && !tie ? "Experimental win · " : ""}
+                        {track} weighs {tuning(track).ounces.toFixed(1)} oz,
+                        over the 5 oz derby limit.
+                      </p>
+                    ),
+                )}
                 <p className="race-assumptions">
                   {(!runner || tie) && "Simulated race · "}We haven’t checked
                   these drag estimates against a real race. Results can differ.
                 </p>
-                {runner &&
-                  !tie &&
-                  !narrow &&
-                  lanes[winner].at(first).airLoss <
-                    runner.at(first).airLoss && (
-                    <>
-                      <p>
-                        {selected[winner].name} lost less energy to estimated
-                        air drag by the time the winner crossed.
-                      </p>
-                      {observation && <p>{observation}</p>}
-                    </>
-                  )}
-                {runner &&
-                  !tie &&
-                  !narrow &&
-                  lanes[winner].at(first).airLoss >=
-                    runner.at(first).airLoss && (
+                {!lesson && (
+                  <>
                     <p>
-                      By the first finish, {selected[winner].name} lost at least
-                      as much energy to estimated air drag as{" "}
-                      {selected[runnerUp!].name}. Compare their speeds along the
-                      track to see how the race developed.
+                      Gravity speeds the car up on the ramp. Air drag and axle
+                      friction slow it down on the flat.
                     </p>
-                  )}
+                    <p className="race-question-prompt">
+                      {lanes.length > 1
+                        ? "Can you move the balance forward so every car finishes?"
+                        : "Where on the track does the car reach its top speed?"}
+                    </p>
+                  </>
+                )}
+                {lesson && (
+                  <>
+                    {selected.length > 2 && runnerUp !== undefined && (
+                      <h3>
+                        Top two · {selected[winner].track} and{" "}
+                        {selected[runnerUp].track}
+                      </h3>
+                    )}
+                    <p>{lesson.why}</p>
+                    {observation && !differentSetup && <p>{observation}</p>}
+                    <p className="race-question-prompt">{lesson.question}</p>
+                  </>
+                )}
+                {lanes.map(
+                  (lane, i) =>
+                    lane.failed && (
+                      <p key={i}>
+                        {selected[i].track} Track · DNF · {lane.failed}. Choose
+                        New Race and move the balance point ahead of the rear
+                        axle.
+                      </p>
+                    ),
+                )}
                 <details className="race-reason">
                   <summary>What affected the finish?</summary>
-                  <p>
-                    Each car weighs 5 oz and uses the same rolling resistance
-                    and wheel inertia. Real results also depend on alignment,
-                    weight placement and the track.
-                  </p>
+                  {runner && !tie && !narrow && !differentSetup && (
+                    <p>
+                      By the first finish, {selected[winner].track} lost{" "}
+                      {lanes[winner].at(first).airLoss <
+                      runner.at(first).airLoss
+                        ? "less energy to air drag than"
+                        : "at least as much energy to air drag as"}{" "}
+                      {selected[runnerUp!].track}.
+                    </p>
+                  )}
+
                   {runner &&
                     firstFinishSpeed !== undefined &&
                     runnerSpeed !== undefined && (
                       <p>
-                        At the first finish, {selected[winner].name} was moving{" "}
+                        At the first finish, {selected[winner].track} was moving{" "}
                         {speedText(firstFinishSpeed, metric)} and{" "}
-                        {selected[runnerUp!].name} was moving{" "}
+                        {selected[runnerUp!].track} was moving{" "}
                         {speedText(runnerSpeed, metric)}.
                       </p>
                     )}
                   {runner && (tie || narrow) && (
                     <p>
                       Compare their speeds and estimated air drag along the
-                      track. What differences can you see in the cars’ shapes?
+                      track. Can you spot a gap on the graph?
                     </p>
                   )}
                   {runner &&
@@ -1254,24 +1614,20 @@ export function Race({
                     !tie &&
                     !narrow &&
                     (() => {
-                      const flatSpeed = runner.at(runner.timeAt(flat)).v;
+                      const flatSpeed = runner.at(
+                        runner.timeAt(flat + runner.noseToCG),
+                      ).v;
                       return (
                         flatSpeed - runner.at(runner.time).v > 0.02 && (
                           <p>
-                            On the flat, {selected[runnerUp].name} slowed from{" "}
+                            On the flat, {selected[runnerUp].track} slowed from{" "}
                             {speedText(flatSpeed, metric)} to{" "}
                             {speedText(runner.at(runner.time).v, metric)}. Air
-                            drag and rolling resistance both take energy away.
+                            drag and axle friction both take energy away.
                           </p>
                         )
                       );
                     })()}
-                  {runner && !tie && !narrow && (
-                    <p className="race-question-prompt">
-                      Look at the cars’ shapes. What might help one keep more
-                      speed on the flat?
-                    </p>
-                  )}
                   {!runner && (
                     <p className="race-question-prompt">
                       Watch how this car’s speed changes on the flat. Add a
@@ -1290,10 +1646,15 @@ export function Race({
           >
             <h2 id="race-comparison-title">Compare the cars</h2>
             <p>
-              All cars start at the same height with the same weight (5 oz),
-              wheel inertia and rolling resistance. Drag is the push from the
-              air, measured in millinewtons (mN). Compare drag at 4 m/s to see
-              how shape and wheels affect it.
+              All noses start at the same gate. Drag is the push from the air,
+              measured in millinewtons (mN). Drag changes with speed, so we
+              compare every car at 4 m/s
+              {metric ? " (14.4 km/h)" : " (8.95 mph)"}.
+              {tunnelSpeeds.length > 0 && (
+                <> Tunnel setting: {tunnelSpeeds.join(" and ")} m/s. </>
+              )}{" "}
+              Faster wind pushes harder. Doubling the wind speed gives about
+              four times the drag on the same shape.
             </p>
             <div className="standings">
               <table aria-label="Simulated finish order">
@@ -1330,6 +1691,14 @@ export function Race({
                           style={{ color: trackPaint[entry.track] }}
                         >
                           {entry.track} · {entry.name}
+                          <br />
+                          <small>
+                            {setupText(
+                              entry.model,
+                              tuning(entry.track),
+                              metric,
+                            )}
+                          </small>
                         </th>
                         <td>
                           <Shadow
@@ -1353,18 +1722,19 @@ export function Race({
             </div>
             <p>
               Shadows share one scale. At the first finish, each car has its own
-              speed. Does the car with the smallest shadow also have the least
-              drag?
+              speed.
             </p>
             {changedCars.length > 0 && (
               <div className="race-previous">
                 <h3>Since the previous race</h3>
-                {changedCars.map(({ entry, previous, time, drag }) => (
+                {changedCars.map(({ entry, previous, time, drag, changes }) => (
                   <div key={entry.track} className="standings">
                     <p>
-                      {entry.track} Track changed from {previous.name} to{" "}
-                      {entry.name}.
+                      {entry.track} Track {changes.join(" and ")}.{" "}
+                      {changes.length > 1 &&
+                        "We changed more than one thing, so we can’t tell how much each change mattered."}
                     </p>
+                    <strong>{raceChange(previous, time, drag)}</strong>
                     <table aria-label={entry.track + " Track before and after"}>
                       <thead>
                         <tr>
@@ -1376,30 +1746,37 @@ export function Race({
                         </tr>
                       </thead>
                       <tbody>
-                        {[previous, { ...entry, time, drag }].map(
-                          (car, index) => (
-                            <tr key={index}>
-                              <th scope="row">{index ? "Now" : "Before"}</th>
-                              <td>{car.name}</td>
-                              <td>
-                                <Shadow
-                                  car={{
-                                    model: car.model,
-                                    color: trackPaint[entry.track],
-                                  }}
-                                  scale={shadowScale}
-                                  label={
-                                    index
-                                      ? undefined
-                                      : "Previous " + shadowLabel(car)
-                                  }
-                                />
-                              </td>
-                              <td>{car.time.toFixed(3)} s</td>
-                              <td>{car.drag.toFixed(2)} mN</td>
-                            </tr>
-                          ),
-                        )}
+                        {[
+                          previous,
+                          { ...entry, time, drag, tuning: tuning(entry.track) },
+                        ].map((car, index) => (
+                          <tr key={index}>
+                            <th scope="row">{index ? "Now" : "Before"}</th>
+                            <td>
+                              {car.name}
+                              <br />
+                              <small>
+                                {setupText(car.model, car.tuning, metric)}
+                              </small>
+                            </td>
+                            <td>
+                              <Shadow
+                                car={{
+                                  model: car.model,
+                                  color: trackPaint[entry.track],
+                                }}
+                                scale={shadowScale}
+                                label={
+                                  index
+                                    ? undefined
+                                    : "Previous " + shadowLabel(car)
+                                }
+                              />
+                            </td>
+                            <td>{car.time.toFixed(3)} s</td>
+                            <td>{car.drag.toFixed(2)} mN</td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
@@ -1408,25 +1785,6 @@ export function Race({
             )}
           </section>
         )}
-        {flowStatus && (
-          <div className="race-tools">
-            <p role="status">{flowStatus}</p>
-            <button
-              onClick={() => {
-                setPressure(false);
-                setAirflow(false);
-              }}
-            >
-              Stop overlays
-            </button>
-          </div>
-        )}
-        {airflow && (
-          <p>
-            Blue shows slower air. Green matches incoming air. Yellow and red
-            show faster air.
-          </p>
-        )}
         {needFlow && (
           <p>
             Each car’s airflow is calculated separately and scaled to its speed.
@@ -1434,52 +1792,20 @@ export function Race({
             estimate.
           </p>
         )}
-        {pressure && (
-          <>
-            <PressureLegend />
-            <p>
-              As the car speeds up, it pushes harder against the air. Look at
-              its nose or inside the parachute. What changes between the gate
-              and the flat?
-            </p>
-          </>
-        )}
-        {pressure && showSlice && (
-          <div className="race-slices">
-            {flow.map(
-              (result, i) =>
-                result?.pressure &&
-                (visibleTrack === "all" ||
-                  visibleTrack === selected[i].track) && (
-                  <div key={i}>
-                    <strong>
-                      {selected[i].track} Track · {selected[i].name}
-                    </strong>
-                    <PressureSlice
-                      field={result.pressure}
-                      raceGeometry={selected[i].model.geometry}
-                      speed={lanes[i]?.at(overlayTime).v ?? 0}
-                      density={1.225}
-                    />
-                  </div>
-                ),
-            )}
-          </div>
-        )}
         {needFlow && (
           <details>
             <summary>What the overlays represent</summary>
             <p>
-              Each assembled car has its own airflow snapshot. Its recorded
-              speed scales the air motion and the estimated pressure difference.
-              Nearby fluid samples color the surface where the grid has enough
-              detail.
+              Each car gets its own wind test. A car in front can’t block the
+              wind for another car. The wheels and road stay still during the
+              test.
             </p>
             <p>
-              The model omits drafting, interaction between lanes, coupled
-              moving-ground and rotating-wheel flow, and the influence of
-              acceleration on the wake. Surface pressure is illustrative. The
-              race uses the separate geometry-based drag estimate.
+              We speed up or slow down the same wind pattern to match the car.
+              The trail of air behind it keeps the same shape even when the car
+              speeds up. Colors estimate the push of nearby air where we have
+              enough detail. The race uses a separate estimate of drag from the
+              car’s shape.
             </p>
           </details>
         )}
@@ -1548,20 +1874,44 @@ export function Race({
           >
             2026 Katahdin rules
           </a>{" "}
-          allow up to 5 oz total. We give every racer exactly that much,
-          including wheels, nails and body. A real build still needs inspection.
-          Some of these shapes would only work in a pretend race.
+          allow up to 5 oz{metric && " (141.7 g)"} total, including wheels,
+          nails and body. Try 3.0 to 6.0 oz here. A real build still needs
+          inspection. Some of these shapes would only work in a pretend race.
         </p>
         <p>
-          We start all noses at the same gate. Every track has the same rolling
-          resistance, wheel inertia and balance. The tunnel estimates air drag
-          from each assembled shape. We update speed every millisecond. These
-          times are for comparing designs. Real wheels, alignment and weight
-          placement can change the winner.
+          The balance point is where the whole car would balance on a pencil.
+          The default is halfway between the axles. We assume a 4⅜-inch
+          wheelbase for uploads without axle data. Right over the rear axle, the
+          car can race but its front wheels carry no weight on the flat. Behind
+          the axle, the front lifts and the car stays at the gate. We don’t
+          simulate flips.
         </p>
         <p>
-          Every car runs to the stripe. Jump to the first finish to see how far
-          apart the noses were at that instant.
+          We modeled the{" "}
+          <a
+            href="https://filestore.scouting.org/filestore/cubscouts/adventure-resources/webelos/Webelos%20Race%20Time%20PWD%20Track.pdf"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Scouting America track plan
+          </a>
+          . The 32 ft deck includes room behind the gate and a braking area. We
+          estimated the slope and curve from the supports.
+        </p>
+        <p>
+          All cars use the same four 2.65 g wheels and dry axle friction from{" "}
+          <a
+            href="https://doi.org/10.5194/ms-3-73-2012"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Duke’s study
+          </a>
+          . Real cars with lubricated axles may run faster.
+        </p>
+        <p>
+          Jump to the first finish to see how far apart the noses were at that
+          instant.
         </p>
       </details>
     </section>

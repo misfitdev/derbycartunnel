@@ -1,7 +1,13 @@
 import { gunzipSync } from "node:zlib";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Response } from "@playwright/test";
 import { BoxGeometry, Mesh } from "three";
 import { STLExporter } from "three/examples/jsm/exporters/STLExporter.js";
+
+async function replayData(response: Response) {
+  const data = await response.body();
+  const json = data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data;
+  return JSON.parse(json.toString());
+}
 
 test("wind settings are available without obscuring the first test", async ({
   page,
@@ -69,6 +75,7 @@ test("STL upload, units, rotation and mobile layout", async ({ page }) => {
     buffer: Buffer.from("x"),
   });
   await expect(page.getByRole("alert")).toContainText("Could not read");
+  await expect(page.getByLabel("My STLs")).toHaveCount(0);
   const box = new STLExporter().parse(
     new Mesh(new BoxGeometry(0.18, 0.04, 0.03)),
   );
@@ -248,7 +255,7 @@ test("weird objects use the same wind, color scale and live detail control", asy
     const response = page.waitForResponse(source);
     await page.getByText("Show wind").click();
     const replay = await response;
-    const result = JSON.parse(gunzipSync(await replay.body()).toString());
+    const result = await replayData(replay);
     expect(result.streamlines.length).toBeGreaterThan(58);
     const normal: number[][][] = result.streamlines;
     await expect(page.locator(".result-context")).toContainText(
@@ -310,10 +317,13 @@ test("switch between local STLs and samples without mixing units", async ({
       ),
     );
   await page.getByLabel("Upload STL").setInputFiles([
+    { name: "bad.stl", mimeType: "model/stl", buffer: Buffer.from("x") },
     { name: "one.stl", mimeType: "model/stl", buffer: exportBox(180) },
     { name: "two.stl", mimeType: "model/stl", buffer: exportBox(7) },
   ]);
   await expect(page.locator(".filename")).toHaveText("one.stl");
+  await expect(page.getByRole("alert")).toContainText("bad.stl");
+  await expect(page.getByLabel("My STLs").locator("option")).toHaveCount(3);
   await page.getByLabel("STL units").selectOption("mm");
   await page.getByLabel("My STLs").selectOption("1");
   await expect(page.locator(".filename")).toHaveText("two.stl");
@@ -335,9 +345,7 @@ test("precomputed replay follows the changing wake and scrubs the slice", async 
   await page.getByLabel("Airflow mode").selectOption("dynamic");
   const pending = page.waitForResponse("**/engine/replays/*dynamic.json.gz");
   await page.getByText("Show wind").click();
-  const result = JSON.parse(
-    gunzipSync(await (await pending).body()).toString(),
-  );
+  const result = await replayData(await pending);
   expect(result.replay).toBe(true);
   expect(result.births.length).toBe(result.streamlines.length);
   expect(Math.max(...result.births)).toBeGreaterThan(140);

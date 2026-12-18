@@ -6,21 +6,18 @@ export function UploadPanel({
   change,
   load,
   files,
-  remember,
   children,
 }: {
   setup: Setup;
   files: File[];
-  remember: (files: File[]) => void;
   change: (patch: Partial<Setup>) => void;
-  load: (file: File) => void;
+  load: (files: File[]) => void;
   children: ReactNode;
 }) {
   function pick(list: FileList) {
     const batch = Array.from(list);
     if (!batch.length) return;
-    remember([...files, ...batch]);
-    load(batch[0]);
+    load(batch);
   }
   return (
     <aside>
@@ -55,7 +52,7 @@ export function UploadPanel({
           className="my-files"
           aria-label="My STLs"
           value=""
-          onChange={(e) => load(files[+e.target.value])}
+          onChange={(e) => load([files[+e.target.value]])}
         >
           <option disabled value="">
             My STLs ({files.length})

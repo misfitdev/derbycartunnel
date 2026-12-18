@@ -1,9 +1,16 @@
 import { windTrails } from "./wind";
-import { decodePressure, dynamicPressure, pressureLimit } from "./pressure";
+import { decodePressure, dynamicPressure, racePressureLimit } from "./pressure";
 import type { Result } from "./types";
 import * as T from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { track, finish, flat, foot } from "./race";
+import {
+  track,
+  finish,
+  flat,
+  foot,
+  gateInset,
+  brakeLength,
+} from "./racePhysics";
 import { wheelHardware } from "./garage";
 import { trackPaint, type TrackName, type TrackRacer } from "./raceTracks";
 
@@ -72,8 +79,8 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     w: number,
     h: number,
     paint: string,
-    start = -0.9,
-    end = finish + 1.6,
+    start = -gateInset,
+    end = finish + brakeLength,
     texture?: T.Texture,
   ) {
     const xyz: number[] = [],
@@ -149,13 +156,13 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
             0.006,
           ),
         );
-    for (let k = 0; k <= 32; k += 2) {
+    for (let k = 0; k * foot < finish; k += 2) {
       const pos = track(k * foot);
       const flag = box(
         0.032,
         0.014,
         0.025,
-        k === 32 ? "#ffffff" : trackPaint[name],
+        trackPaint[name],
         pos.x,
         y + railOffset,
         pos.z,
@@ -297,6 +304,64 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     return corners;
   });
 
+  // Keep the eye fixed and swivel toward the pack. Fit the lens to the
+  // projected cars, so distance up the ramp doesn't shrink them to dots.
+  let frameHeight = 1;
+  function frameSpectators() {
+    camera.updateMatrixWorld();
+    let left = Infinity,
+      right = -Infinity,
+      top = -Infinity,
+      bottom = Infinity;
+    function include(local: T.Vector3, car: T.Group) {
+      point
+        .copy(local)
+        .applyMatrix4(car.matrix)
+        .applyMatrix4(camera.matrixWorldInverse);
+      const x = point.x / -point.z,
+        y = point.y / -point.z;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.max(top, y);
+      bottom = Math.min(bottom, y);
+    }
+    for (const [i, car] of vehicles.entries()) {
+      if (lifted[i] && distances.some((d) => d > 0)) continue;
+      car.updateMatrix();
+      for (const corner of bodyCorners[i]) include(corner, car);
+      if (markers[i].visible) include(markers[i].position, car);
+    }
+    // The timer strip overlays the lower edge for one or two lanes.
+    const inset = entries.length <= 2 ? Math.min(0.42, 87 / frameHeight) : 0;
+    const available = 1 - inset;
+    const depth = camera.position.distanceTo(aim);
+    // From the grandstand the cars are nearly head-on at the gate.
+    // Ease in the extra track margin as they come down the ramp.
+    const margin =
+      view === "Grandstand"
+        ? 0.15 * T.MathUtils.smoothstep(Math.max(...distances), 0, flat)
+        : 0.15;
+    const height =
+      (1 + margin) *
+      Math.max(
+        (view === "Grandstand" ? 0.3 : 0.36) / depth,
+        (right - left) / (camera.aspect * 0.78),
+        (top - bottom) / (available * 0.72),
+      );
+    camera.zoom = (2 * Math.tan(T.MathUtils.degToRad(camera.fov / 2))) / height;
+    // Shift the crop into the clear area above the timers.
+    const width = frameHeight * camera.aspect;
+    camera.setViewOffset(
+      width,
+      frameHeight,
+      (frameHeight * (left + right)) / (2 * height),
+      frameHeight * (inset / 2 - (top + bottom) / (2 * height)),
+      width,
+      frameHeight,
+    );
+    renderer.render(scene, camera);
+  }
+
   // Look perpendicular to the track under the pack. A world-vertical
   // view foreshortens cars on the ramp and makes them grow on the flat.
   function framePhotoFinish(angle: number) {
@@ -305,17 +370,20 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     const aspect = camera.aspect;
     let framing = Math.max(0.29 / aspect, trackEdge + Math.abs(aim.y));
     for (const [lane, car] of vehicles.entries()) {
+      if (lifted[lane]) continue;
       car.updateMatrix();
       for (const corner of bodyCorners[lane]) {
         point.copy(corner).applyMatrix4(car.matrix).sub(aim);
         // Fit along the camera’s horizontal axis, tangent to the track.
         const horizontal =
           Math.abs(point.x * cos - point.z * sin) / (aspect * 0.84);
-        const vertical = Math.abs(point.y) / 0.69;
+        const vertical =
+          Math.abs(point.y) / (vehicles.length > 2 ? 0.82 : 0.69);
         framing = Math.max(framing, horizontal, vertical);
       }
     }
-    framing *= 1.25;
+    // Multi-lane timers sit outside the camera, so use the extra vertical space.
+    framing *= vehicles.length > 2 ? 1.04 : 1.25;
     overhead.left = -framing * aspect;
     overhead.right = -overhead.left;
     overhead.top = framing;
@@ -337,10 +405,12 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
   const surfaces: (T.Mesh<T.BufferGeometry, T.ShaderMaterial> | undefined)[] =
     [];
   function disposeOverlay() {
-    overlayGroups.forEach((group) => {
+    overlayGroups.forEach((group, i) => {
       group.traverse((object) => {
         if (object instanceof T.Mesh || object instanceof T.Points) {
-          object.geometry.dispose();
+          // Pressure shares the car mesh. Wind trails own their geometry.
+          if (object.geometry !== baseMeshes[i].geometry)
+            object.geometry.dispose();
           object.material.dispose();
         }
       });
@@ -360,49 +430,68 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
         trails[i] = wind;
       }
       if (!result.pressure) return;
-      const geometry = baseMeshes[i].geometry.clone();
-      const p = geometry.getAttribute("position");
-      const sample = decodePressure(result.pressure);
-      const values = new Float32Array(p.count * 2);
-      for (let j = 0; j < p.count; j++) {
-        const { cp, valid } = sample(
-          p.getX(j) * 0.001,
-          p.getY(j) * 0.001,
-          p.getZ(j) * 0.001,
-        );
-        values[j * 2] = cp;
-        values[j * 2 + 1] = valid;
-      }
-      geometry.setAttribute("pressure", new T.BufferAttribute(values, 2));
+      const { bytes, cellsPerMM, offset } = decodePressure(result.pressure);
+      const [width, height, depth] = result.pressure.size;
+      const volume = new T.Data3DTexture(bytes, width, height, depth);
+      volume.format = T.RedFormat;
+      volume.needsUpdate = true;
       const material = new T.ShaderMaterial({
         side: T.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
-        uniforms: { q: { value: 0 }, limit: { value: pressureLimit } },
+        uniforms: {
+          q: { value: 0 },
+          limit: { value: racePressureLimit },
+          volume: { value: volume },
+          cellsPerMM: { value: cellsPerMM },
+          offset: { value: new T.Vector3().fromArray(offset) },
+        },
         vertexShader: `
-          attribute vec2 pressure;
-          varying vec2 sampled;
+          uniform float cellsPerMM;
+          uniform vec3 offset;
+          varying vec3 gridPoint;
           varying vec3 surfaceNormal;
           void main() {
-            sampled = pressure;
+            gridPoint = position * cellsPerMM + offset;
             surfaceNormal = normalize(mat3(modelMatrix) * normal);
             gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
           }`,
         fragmentShader: `
           uniform float q, limit;
-          varying vec2 sampled;
+          uniform highp sampler3D volume;
+          varying vec3 gridPoint;
           varying vec3 surfaceNormal;
           void main() {
-            if (sampled.y < .99) discard;
-            float delta = clamp(q * sampled.x / limit, -1., 1.);
+            // Interpolate position, not pressure. A box has no vertices
+            // near the high-pressure center of its nose.
+            ivec3 cell = ivec3(floor(gridPoint));
+            ivec3 size = textureSize(volume, 0);
+            float sum = 0., weight = 0.;
+            for (int z = -1; z <= 1; z++)
+            for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++) {
+              ivec3 at = cell + ivec3(x,y,z);
+              if (any(lessThan(at, ivec3(0))) || any(greaterThanEqual(at, size))) continue;
+              vec3 d = vec3(at) + .5 - gridPoint;
+              float r2 = dot(d,d);
+              if (r2 > 1.65 * 1.65) continue;
+              float code = round(texelFetch(volume, at, 0).r * 255.);
+              if (code == 0.) continue; // Solid or unresolved cell.
+              float w = 1. / max(r2, .08);
+              sum += w * (code - 128.) * (4. / 127.);
+              weight += w;
+            }
+            if (weight == 0.) discard;
+            float delta = clamp(q * (sum / weight) / limit, -1., 1.);
             vec3 tint = delta < 0. ? vec3(.6,.37,.82) : vec3(.9,.4,.17);
             vec3 color = mix(vec3(.94,.90,.86),tint,abs(delta));
             float light = .81 + .19 * abs(dot(normalize(surfaceNormal),normalize(vec3(-.2,-.4,1.))));
             gl_FragColor = vec4(color * light, 1.);
           }`,
       });
-      const mesh = new T.Mesh(geometry, material);
+      material.addEventListener("dispose", () => volume.dispose());
+      const mesh = new T.Mesh(baseMeshes[i].geometry, material);
       mesh.scale.setScalar(0.001);
       surfaces[i] = mesh;
       overlayGroups[i].add(mesh);
@@ -418,6 +507,11 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     overlay = settings;
   }
 
+  const rearPivots = entries.map(({ model }) => {
+    const hardware = wheelHardware(model);
+    return (hardware ? Math.max(...hardware.axles) : 55.5625) / 1000;
+  });
+  let lifted = entries.map(() => false);
   let distances = entries.map(() => 0),
     view: RaceCamera = "Chase",
     viewSide: TrackSide = "right";
@@ -446,16 +540,18 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     }
     lastFrame = now;
   }
-  function draw(s = distances, mode = view, playing = false, side = viewSide) {
+  function draw(
+    s = distances,
+    mode = view,
+    playing = false,
+    side = viewSide,
+    tipped = lifted,
+  ) {
+    lifted = tipped;
     fitResolution(playing);
     distances = s;
     view = mode;
     viewSide = side;
-    const lensZoom = mode === "Chase" ? 0.8 : 1;
-    if (camera.zoom !== lensZoom) {
-      camera.zoom = lensZoom;
-      camera.updateProjectionMatrix();
-    }
     markers.forEach((marker) => {
       marker.visible = mode === "Grandstand";
     });
@@ -484,6 +580,14 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
       car.position.x = p.x;
       car.position.z = p.z;
       car.rotation.y = p.angle;
+      if (lifted[i]) {
+        // Illustrate loss of support about the rear contact point.
+        car.rotation.y -= 0.18;
+        car.position.x +=
+          rearPivots[i] * (Math.cos(car.rotation.y) - Math.cos(p.angle));
+        car.position.z +=
+          rearPivots[i] * (Math.sin(p.angle) - Math.sin(car.rotation.y));
+      }
       gates[i].visible = s[i] === 0;
     }
     for (const { mesh, lane, axle, radius } of ticks) {
@@ -492,7 +596,10 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
       mesh.position.z = radius * (1 + 0.93 * Math.cos(angle));
     }
     const lead = Math.max(0, ...s);
-    const tail = Math.min(lead, ...s.map((d, i) => d - 2 * noses[i]));
+    const tail = Math.min(
+      lead,
+      ...s.flatMap((d, i) => (d === 0 && lead > 0 ? [] : [d - 2 * noses[i]])),
+    );
     const gap = lead - tail;
     const mid = track((lead + tail) / 2);
     const sideDirection = side === "left" ? 1 : -1;
@@ -511,9 +618,14 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
         mode === "Grandstand" ? grandstandEye : tracksideEye,
       );
       camera.position.y *= sideDirection;
-      camera.lookAt(mid.x, 0, mid.z + 0.04);
-      renderer.render(scene, camera);
+      aim.set(mid.x, 0, mid.z + 0.04);
+      camera.lookAt(aim);
+      frameSpectators();
     } else {
+      if (camera.zoom !== 0.8 || camera.view?.enabled) {
+        camera.zoom = 0.8;
+        camera.clearViewOffset();
+      }
       const zoom = Math.max(
         1 + 1.7 * trackSpan,
         (gap + 0.22 + trackSpan * 0.55) / (0.55 * camera.aspect),
@@ -531,6 +643,7 @@ export function raceScene(host: HTMLDivElement, entries: TrackRacer[]) {
     const w = host.clientWidth,
       h = host.clientHeight;
     if (!w || !h) return;
+    frameHeight = h;
     renderer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();

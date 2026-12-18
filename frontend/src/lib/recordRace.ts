@@ -1,6 +1,14 @@
-import { laneFromRecord, type Drag, type Lane, type LaneRecord } from "./race";
+import {
+  laneFromRecord,
+  type LaneInput,
+  type Lane,
+  type LaneRecord,
+} from "./race";
 
-export function recordRace(drag: Drag[], signal: AbortSignal): Promise<Lane[]> {
+export function recordRace(
+  inputs: LaneInput[],
+  signal: AbortSignal,
+): Promise<Lane[]> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./race.worker.ts", import.meta.url), {
@@ -26,6 +34,6 @@ export function recordRace(drag: Drag[], signal: AbortSignal): Promise<Lane[]> {
       reject(Error("The race engine could not start."));
     };
     signal.addEventListener("abort", cancel, { once: true });
-    worker.postMessage(drag);
+    worker.postMessage(inputs);
   });
 }

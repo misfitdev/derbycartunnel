@@ -8,7 +8,7 @@ The original local app is preserved by the annotated `derby-local-baseline-v1` t
 | --- | --- |
 | Native versus browser geometry and drag | Across 15 models at 1 m/s and 1.225 kg/m³, projected area agreed at the reported precision. The maximum relative drag difference was 2.275 × 10⁻⁸, below the 1% target. |
 | Native sphere wake at nominal Re 100 | L/D = 0.9814, about 11% above the published steady-flow midpoint of 0.885. |
-| Standard race integration | The 1 ms history reproduces the exact interpolated first and second finish positions. Race times using native and WASM drag differ by at most 1.93 ns on the 15 fixtures. Tests cover energy lost to drag and rolling resistance, ties, repeatable seeking and a leading car traveling more slowly. |
+| Race integration | The [race tests](../frontend/tests/tuning.spec.ts) check the Scouting America geometry, Duke’s incline and flat solutions, bend torque and energy, and a distance-based calculation for 930 combinations across the five car fixtures plus 30 cases using the ten object drag fixtures. The historical `finishSeconds` entries in `solver-fixtures.json` used the earlier track and friction model. Only their aerodynamic inputs apply to current races. |
 | Reduced WebGPU dynamic airflow | Both solvers show reverse flow behind the sphere and the parachute and a jet through the upright donut. Center-slice wake lengths were 0.929 versus 0.964 sphere diameters and 0.935 versus 0.971 parachute lengths. WebGPU gave weaker reverse velocities and slower post-opening flow downstream of the donut. |
 | Pressure | The reference-density test and stagnation sample distinguish the front of a sphere from its shoulder. Doubling physical speed quadruples the modeled pressure difference. |
 

@@ -23,6 +23,7 @@ export function ViewerCanvas({
   busy,
   disabled,
   onWind,
+  pressureControl,
   births,
   frame,
   onFrame,
@@ -35,6 +36,7 @@ export function ViewerCanvas({
   busy: string;
   disabled: boolean;
   onWind: () => void;
+  pressureControl: React.ReactNode;
   births?: number[] | null;
   frame: number;
   onFrame: (frame: number) => void;
@@ -351,24 +353,27 @@ export function ViewerCanvas({
             </button>
           ))}
         </div>
-        {!failed && (
-          <div className="wind-buttons">
-            {active && (
-              <button onClick={() => pause(!paused)}>
-                {paused ? "Play wind" : "Pause wind"}
+        <div className="wind-buttons">
+          {!failed && (
+            <>
+              {active && (
+                <button onClick={() => pause(!paused)}>
+                  {paused ? "Play wind" : "Pause wind"}
+                </button>
+              )}
+              <button
+                disabled={!!busy || disabled}
+                onClick={() => {
+                  if (paths?.length) hide(active);
+                  else onWind();
+                }}
+              >
+                {active ? "Hide wind" : busy || "Show wind"}
               </button>
-            )}
-            <button
-              disabled={!!busy || disabled}
-              onClick={() => {
-                if (paths?.length) hide(active);
-                else onWind();
-              }}
-            >
-              {active ? "Hide wind" : busy || "Show wind"}
-            </button>
-          </div>
-        )}
+            </>
+          )}
+          {pressureControl}
+        </div>
         {failed && (
           <p role="alert">
             3D preview unavailable. You can still run the estimate.
@@ -440,6 +445,13 @@ export function ViewerCanvas({
           )}
         </div>
       </div>
+      {active && (
+        <p className="wind-tip">
+          <strong>Follow one dot.</strong> Blue is slower than the wind, green
+          matches it, and yellow or red is faster. Look for slower air behind
+          the car.
+        </p>
+      )}
       {!failed && (view !== "Front" || active) && (
         <div
           className="inspect"

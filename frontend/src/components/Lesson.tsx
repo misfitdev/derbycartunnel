@@ -88,6 +88,7 @@ export function Garage({
   model,
   select,
   compare,
+  raceGroup,
   disabled,
   results,
   speed,
@@ -95,6 +96,7 @@ export function Garage({
 }: {
   model: Model;
   select: (m: Model) => void;
+  raceGroup: (models: Model[]) => void;
   compare: (pair: boolean) => void;
   disabled: boolean;
   results: Result[];
@@ -233,6 +235,14 @@ export function Garage({
                 air. A real car also needs wheels that roll freely and enough
                 weight up front to steer straight.
               </p>
+              <div className="race-tools">
+                <button
+                  disabled={disabled}
+                  onClick={() => raceGroup(group.map((car) => car.model))}
+                >
+                  Race Dream car vs Kit racer
+                </button>
+              </div>
               {!racers.some((car) => car.model === model) && <Rules />}
             </>
           ) : (
@@ -244,10 +254,18 @@ export function Garage({
               </p>
               <p>
                 <strong>Would the Wedge win?</strong> Gravity gets the car
-                rolling down the hill. Drag and rubbing wheels slow it down. Try
-                two cars with the same weight and wheels on the same track. Swap
-                lanes and race again. Does the same car win?
+                rolling down the hill. Drag and rubbing wheels slow it down.
+                Give all three cars the same weight and balance. Does the
+                shortest bar predict the winner?
               </p>
+              <div className="race-tools">
+                <button
+                  disabled={disabled}
+                  onClick={() => raceGroup(group.map((car) => car.model))}
+                >
+                  Race these three
+                </button>
+              </div>
             </>
           )}
           <details>

@@ -1,6 +1,7 @@
 import { Race, type RaceRequest } from "./components/Race";
 import {
   deleteExperiment,
+  storeExperiment,
   saveExperiment,
   savedExperiments,
   type SavedExperiment,
@@ -29,6 +30,38 @@ type Run = {
   speed: number;
   density: number;
 };
+
+const builtIns = [...samples, ...racers, ...objects];
+
+function trialLabel({ setup, result }: SavedExperiment) {
+  const { file, rotation, speed, density, units, flow, replay } = setup;
+  const angles = Object.values(rotation);
+  const tilt = angles.some(Boolean) ? " · XYZ " + angles.join("/") + "°" : "";
+  const mode = !flow ? "Drag only" : replay ? "Replay" : "Snapshot";
+  return [
+    file.name.replace(/\.stl$/i, ""),
+    speed + " m/s",
+    density + " kg/m³",
+    (result.drag_force_newtons * 1000).toPrecision(4) + " mN",
+    mode,
+    units + tilt,
+  ].join(" · ");
+}
+
+async function restoreModel(file: File) {
+  const data = await file.arrayBuffer();
+  // Older saves also contain the exact STL. Never infer identity from a filename alone.
+  const source = builtIns.find(
+    ({ model }) =>
+      model.file.name === file.name && model.file.size === file.size,
+  );
+  if (source) {
+    const bytes = new Uint8Array(await source.model.file.arrayBuffer());
+    if (new Uint8Array(data).every((byte, i) => byte === bytes[i]))
+      return source.model;
+  }
+  return parse(data, file.name);
+}
 
 const demo = samples[0].model;
 const initial: Setup = {
@@ -191,8 +224,10 @@ export default function App() {
   }, []);
   const [racing, setRacing] = useState(location.hash === "#race");
   const [visited, visit] = useState(racing);
+  const [previousBaseline, setPreviousBaseline] = useState<Run | null>(null);
   const [raceRequest, setRaceRequest] = useState<RaceRequest | null>(null);
   const [pressure, setPressure] = useState(false);
+  const pressureButton = useRef<HTMLButtonElement>(null);
   const [uploads, setUploads] = useState<File[]>([]);
   useEffect(() => {
     const route = () => {
@@ -204,12 +239,19 @@ export default function App() {
     return () => window.removeEventListener("hashchange", route);
   }, []);
   const [savedRuns, setSavedRuns] = useState<SavedExperiment[]>([]);
+  const [removed, setRemoved] = useState<SavedExperiment>();
+  const [undoError, setUndoError] = useState("");
   const [savedId, selectSaved] = useState("");
+  const [libraryMessage, setLibraryMessage] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
   useEffect(() => {
     void savedExperiments()
       .then(setSavedRuns)
-      .catch(() => {});
+      .catch(() =>
+        setLibraryMessage(
+          "Saved experiments are unavailable. Check browser storage and reload.",
+        ),
+      );
   }, []);
   const [shareForm, setShareForm] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -269,6 +311,7 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
+    setSaveMessage("");
     setShareForm(false);
     setShared(null);
     setShareError("");
@@ -287,6 +330,7 @@ export default function App() {
     );
   }
   function invalidate() {
+    setLibraryMessage("");
     setCancelNotice("");
     request.current?.abort();
     request.current = null;
@@ -308,7 +352,7 @@ export default function App() {
       assembled: patch.model ? patch.assembled : old.assembled,
     }));
   }
-  function enterRace(setups: Setup[], inspect: boolean) {
+  function enterRace(setups: Setup[]) {
     try {
       const entries = setups.map((setup) => {
         const previous = [run, saved].find(
@@ -323,7 +367,7 @@ export default function App() {
         );
         return previous?.racer ?? prepareRacer(setup);
       });
-      setRaceRequest({ entries, inspect });
+      setRaceRequest({ entries, speeds: setups.map((setup) => +setup.speed) });
       location.hash = "#race";
     } catch (error) {
       setError(
@@ -334,41 +378,56 @@ export default function App() {
     }
   }
 
-  async function load(file: File) {
+  async function load(files: File[]) {
     request.current?.abort();
     setError("");
+    setLibraryMessage("");
     const job = (request.current = new AbortController());
     setCancelNotice("");
     setBusy("Reading model…");
-    try {
-      if (
-        !file.name.toLowerCase().endsWith(".stl") ||
-        file.size > 25 * 1024 ** 2
-      )
-        throw Error();
-      const data = await file.arrayBuffer();
-      if (job.signal.aborted) return;
-      const model = parse(data, file.name);
-      selectedFile.current = file;
+    const valid: File[] = [];
+    const rejected: string[] = [];
+    let first: Setup["model"] | undefined;
+    for (const file of files) {
+      try {
+        if (
+          !file.name.toLowerCase().endsWith(".stl") ||
+          file.size > 25 * 1024 ** 2
+        )
+          throw Error();
+        const data = await file.arrayBuffer();
+        if (job.signal.aborted) break;
+        const model = parse(data, file.name);
+        if (first) model.geometry.dispose();
+        else first = model;
+        valid.push(file);
+      } catch {
+        const reason = !file.name.toLowerCase().endsWith(".stl")
+          ? "Choose an STL file."
+          : file.size > 25 * 1024 ** 2
+            ? "This file exceeds 25 MB. Export a smaller STL."
+            : "Could not read the model. Export it again as an STL and retry.";
+        rejected.push(file.name + " — " + reason);
+      }
+      if (job.signal.aborted) break;
+    }
+    if (job.signal.aborted) {
+      first?.geometry.dispose();
+      return;
+    }
+    if (first) {
+      setUploads((previous) => Array.from(new Set([...previous, ...valid])));
+      selectedFile.current = valid[0];
       compare([]);
       change({
-        model,
+        model: first,
         rotation: zero,
-        units: fileUnits.current.get(file) ?? "",
+        units: fileUnits.current.get(valid[0]) ?? "",
       });
-    } catch {
-      if (!job.signal.aborted) {
-        setError(
-          (!file.name.toLowerCase().endsWith(".stl")
-            ? "Choose an STL file."
-            : file.size > 25 * 1024 ** 2
-              ? "This file exceeds 25 MB. Export a smaller STL."
-              : "Could not read the model. Export it again as an STL and retry.") +
-            " Previous model retained.",
-        );
-        setBusy("");
-      }
     }
+    setBusy("");
+    if (rejected.length)
+      setError(rejected.join(" ") + (first ? "" : " Previous model retained."));
   }
   const dims = useMemo(
     () =>
@@ -388,6 +447,7 @@ export default function App() {
           ? "Density must be 0.1–3 kg/m³."
           : "";
   async function simulate(all = false, forceWind = false, pair = false) {
+    setLibraryMessage("");
     setCancelNotice("");
     const group = pair ? racers : samples;
     if (all && results.length === group.length) {
@@ -493,6 +553,10 @@ export default function App() {
       : width === 84
         ? "84 × 38 × 38"
         : capabilities?.resolution;
+  function clearBaseline() {
+    setPreviousBaseline(null);
+    pin(null);
+  }
   const same =
     run && saved && run.speed === saved.speed && run.density === saved.density;
   const dragChange =
@@ -547,6 +611,17 @@ export default function App() {
             +s.density < 0.1 ||
             +s.density > 3
           }
+          raceGroup={(group) =>
+            enterRace(
+              group.map((model) => ({
+                ...s,
+                model,
+                units: "mm",
+                rotation: zero,
+                assembled: undefined,
+              })),
+            )
+          }
           results={results}
           speed={s.speed}
           density={s.density}
@@ -557,12 +632,15 @@ export default function App() {
               Saved experiments{" "}
               <select
                 value={savedId}
-                onChange={(e) => selectSaved(e.target.value)}
+                onChange={(e) => {
+                  selectSaved(e.target.value);
+                  setLibraryMessage("");
+                }}
               >
                 <option value="">Choose an experiment</option>
                 {savedRuns.map((experiment) => (
                   <option key={experiment.id} value={experiment.id}>
-                    {experiment.label}
+                    {trialLabel(experiment)}
                   </option>
                 ))}
               </select>
@@ -576,7 +654,7 @@ export default function App() {
                 if (!experiment) return;
                 try {
                   const { file, ...settings } = experiment.setup;
-                  const model = parse(await file.arrayBuffer(), file.name);
+                  const model = await restoreModel(file);
                   const setup = { ...settings, model };
                   change(setup);
                   show({
@@ -586,9 +664,11 @@ export default function App() {
                     speed: +setup.speed,
                     density: +setup.density,
                   });
-                  setSaveMessage("Experiment opened.");
+                  setLibraryMessage("Experiment opened.");
                 } catch {
-                  setSaveMessage("Could not open the saved experiment.");
+                  setLibraryMessage(
+                    "Could not open this trial. Choose another or try Open again.",
+                  );
                 }
               }}
             >
@@ -598,17 +678,56 @@ export default function App() {
               disabled={!savedId}
               onClick={async () => {
                 try {
+                  const item = savedRuns.find((item) => item.id === savedId);
+                  if (!item) return;
                   await deleteExperiment(savedId);
+                  setRemoved(item);
+                  setUndoError("");
                   selectSaved("");
                   setSavedRuns(await savedExperiments());
-                  setSaveMessage("Experiment removed.");
+                  setLibraryMessage("");
                 } catch {
-                  setSaveMessage("Could not remove the experiment.");
+                  setLibraryMessage(
+                    "Could not remove this trial. Try Remove again.",
+                  );
                 }
               }}
             >
               Remove
             </button>
+          </div>
+        )}
+        {libraryMessage && (
+          <p className="library-notice" role="status">
+            {libraryMessage}
+          </p>
+        )}
+        {removed && (
+          <div className="race-tools saved-runs">
+            <span role="status">
+              {undoError || trialLabel(removed) + " removed."}
+            </span>
+            <button
+              onClick={async () => {
+                try {
+                  await storeExperiment(removed, true);
+                  setSavedRuns(await savedExperiments());
+                  selectSaved(removed.id);
+                  setRemoved(undefined);
+                  setLibraryMessage("Experiment restored.");
+                } catch (error) {
+                  setUndoError(
+                    error instanceof Error &&
+                      error.message.startsWith("Remove a saved")
+                      ? "Your library is full. Free a slot to restore this experiment."
+                      : "Could not restore the experiment. Try Undo again.",
+                  );
+                }
+              }}
+            >
+              Undo
+            </button>
+            <button onClick={() => setRemoved(undefined)}>Dismiss</button>
           </div>
         )}
         <div className="layout">
@@ -617,13 +736,6 @@ export default function App() {
               <div className="completed-test">
                 <div className="row results">
                   <h2>Drag estimate</h2>
-                  <button
-                    className="link"
-                    disabled={!run || !!busy || !!error || !!cancelNotice}
-                    onClick={() => pin(run)}
-                  >
-                    Save as baseline
-                  </button>
                 </div>
                 <div aria-live="polite">
                   <p className="result-context">
@@ -633,10 +745,20 @@ export default function App() {
                         ? "Last test"
                         : "Test complete"}{" "}
                     · {run.speed} m/s · {run.density} kg/m³.
-                    {dragChange !== null && (
+                    {saved === run &&
+                      " Baseline set. Change one thing and test again."}
+                    {saved && saved !== run && dragChange !== null && (
                       <>
                         {" "}
-                        Compared with your baseline, estimated drag is{" "}
+                        Baseline ·{" "}
+                        {builtIns.find(
+                          (item) => item.model === saved.setup.model,
+                        )?.name ?? saved.setup.model.file.name}{" "}
+                        (
+                        {(saved.result.drag_force_newtons * 1000).toPrecision(
+                          4,
+                        )}{" "}
+                        mN). Drag is{" "}
                         {Math.abs(dragChange) < 0.05
                           ? "about the same"
                           : `${Math.abs(dragChange).toFixed(1)}% ${dragChange < 0 ? "lower" : "higher"}`}
@@ -650,15 +772,62 @@ export default function App() {
 
                   <Metrics run={run} />
                 </div>
+                <div className="trial-actions">
+                  {" "}
+                  <button
+                    className="link"
+                    disabled={!run || !!busy || !!error || !!cancelNotice}
+                    onClick={() => {
+                      if (saved === run) clearBaseline();
+                      else {
+                        setPreviousBaseline(saved);
+                        pin(run);
+                      }
+                    }}
+                  >
+                    {saved === run ? "Clear baseline" : "Save as baseline"}
+                  </button>
+                  {previousBaseline && (
+                    <button
+                      className="link"
+                      onClick={() => {
+                        pin(previousBaseline);
+                        setPreviousBaseline(null);
+                      }}
+                    >
+                      Undo baseline change
+                    </button>
+                  )}
+                  <button
+                    className="link"
+                    disabled={!!busy}
+                    onClick={async () => {
+                      try {
+                        const id = await saveExperiment(
+                          run.setup,
+                          run.label,
+                          run.result,
+                        );
+                        selectSaved(id);
+                        setLibraryMessage("");
+                        setSavedRuns(await savedExperiments());
+                        setSaveMessage("Experiment saved on this browser.");
+                      } catch (error) {
+                        setSaveMessage(
+                          error instanceof Error
+                            ? error.message
+                            : "Could not save this experiment.",
+                        );
+                      }
+                    }}
+                  >
+                    Save experiment
+                  </button>
+                </div>
+                {saveMessage && <p role="status">{saveMessage}</p>}
               </div>
             )}
-            <UploadPanel
-              setup={s}
-              change={change}
-              load={load}
-              files={uploads}
-              remember={setUploads}
-            >
+            <UploadPanel setup={s} change={change} load={load} files={uploads}>
               <label className="mode">
                 Airflow mode
                 <select
@@ -743,6 +912,14 @@ export default function App() {
           </div>
           <article>
             <div className="panel">
+              {!run &&
+                s.model === samples[0].model &&
+                !Object.values(s.rotation).some(Boolean) && (
+                  <p className="first-look">
+                    Choose <strong>Front</strong>, then <strong>Wedge</strong>.
+                    Which shape blocks more wind?
+                  </p>
+                )}
               <ViewerCanvas
                 model={s.model}
                 rotation={s.rotation}
@@ -755,6 +932,29 @@ export default function App() {
                 busy={busy}
                 disabled={!!problem}
                 onWind={() => simulate(false, true)}
+                pressureControl={
+                  run?.result.pressure && (
+                    <button
+                      ref={pressureButton}
+                      aria-expanded={pressure}
+                      aria-controls="tunnel-pressure"
+                      onClick={() => {
+                        setPressure(!pressure);
+                        if (!pressure)
+                          requestAnimationFrame(() => {
+                            const panel =
+                              document.getElementById("tunnel-pressure");
+                            panel
+                              ?.querySelector("h2")
+                              ?.focus({ preventScroll: true });
+                            panel?.scrollIntoView({ block: "nearest" });
+                          });
+                      }}
+                    >
+                      Pressure slice
+                    </button>
+                  )
+                }
               />
               <div className="dims">
                 {["Length", "Width", "Height"].map((k, i) => (
@@ -767,94 +967,38 @@ export default function App() {
                 ))}
               </div>
             </div>
+            {run?.result.pressure && (
+              <div id="tunnel-pressure" hidden={!pressure}>
+                {pressure && (
+                  <PressureSlice
+                    onClose={() => {
+                      setPressure(false);
+                      pressureButton.current?.focus();
+                    }}
+                    field={run.result.pressure}
+                    speed={run.speed}
+                    density={run.density}
+                    frame={frame}
+                  />
+                )}
+              </div>
+            )}
             <Lesson
               model={s.model}
               tilted={Object.values(s.rotation).some(Boolean)}
             />
-            <p>
-              Drag is the force of air slowing a car down. Less drag helps it
-              keep its speed. This estimate uses the model’s shape. A real race
-              also depends on the wheels, the weight and the track.
-            </p>
-            <details className="metric-help">
-              <summary>What do these measurements mean?</summary>
-              <dl>
-                <dt>Drag force · mN</dt>
-                <dd>
-                  The estimated push from the air. In the same wind, a smaller
-                  number means less air resistance. Compare the cars’ bars to
-                  see the difference.
-                </dd>
-                <dt>Frontal area · cm²</dt>
-                <dd>
-                  The area of the model’s shadow facing the incoming air. Choose
-                  Front on the model to see that shadow.
-                </dd>
-                <dt>Estimated Cd</dt>
-                <dd>
-                  A number describing drag relative to frontal area and air
-                  conditions. It helps compare shapes alongside their front
-                  shadows and drag forces.
-                </dd>
-                <dt>Reynolds number</dt>
-                <dd>
-                  A number based on air speed, density, the model’s length and
-                  the air’s viscosity. It helps describe the flow conditions.
-                </dd>
-              </dl>
-            </details>
             <div className="race-tools tunnel-actions">
               <button
                 disabled={!!problem}
                 onClick={() => {
-                  enterRace([s], false);
+                  enterRace([s]);
                 }}
               >
                 Race this model
               </button>
-              <button
-                disabled={(!saved && results.length !== 2) || !!problem}
-                onClick={() => {
-                  const setups: Setup[] = saved
-                    ? [saved.setup, s]
-                    : racers.map(({ model }) => ({
-                        ...s,
-                        model,
-                        units: "mm",
-                        rotation: zero,
-                      }));
-                  enterRace(setups, false);
-                }}
-              >
-                Race these two
-              </button>
-              <button
-                disabled={!!problem}
-                onClick={() => {
-                  enterRace([s], true);
-                }}
-              >
-                View race configuration
-              </button>
-              {run && (
-                <button
-                  onClick={async () => {
-                    try {
-                      await saveExperiment(run.setup, run.label, run.result);
-                      setSavedRuns(await savedExperiments());
-                      setSaveMessage("Experiment saved on this browser.");
-                    } catch (error) {
-                      setSaveMessage(
-                        error instanceof Error
-                          ? error.message
-                          : "Could not save this experiment.",
-                      );
-                    }
-                  }}
-                >
-                  Save experiment
-                </button>
-              )}
+              <a className="link" href="#race">
+                View current lineup
+              </a>
               {sharingEnabled && run?.result.streamlines?.length && (
                 <button
                   aria-expanded={shareForm}
@@ -863,16 +1007,8 @@ export default function App() {
                   Share experiment
                 </button>
               )}
-              {run?.result.pressure && (
-                <button
-                  aria-pressed={pressure}
-                  onClick={() => setPressure(!pressure)}
-                >
-                  Air pressure
-                </button>
-              )}
             </div>
-            {saveMessage && <p role="status">{saveMessage}</p>}
+
             {shareForm && run && (
               <section className="baseline">
                 <h2>Private replay link</h2>
@@ -926,26 +1062,43 @@ export default function App() {
                 {shareError && <p role="alert">{shareError}</p>}
               </section>
             )}
-            {pressure && run?.result.pressure && (
-              <PressureSlice
-                field={run.result.pressure}
-                speed={run.speed}
-                density={run.density}
-                frame={frame}
-              />
-            )}
-            {run?.result.streamlines?.length ? (
-              <p className="wind-tip">
-                <strong>Follow one dot.</strong> Blue means slower air. Green
-                matches the incoming wind. Yellow and red mean faster air. Look
-                behind the model for a trail of disturbed air called the wake.
-              </p>
-            ) : null}
+            <p>
+              Drag is the force of air slowing a car down. Less drag helps it
+              keep its speed. This estimate uses the model’s shape. A real race
+              also depends on the wheels, the weight and the track.
+            </p>
+            <details className="metric-help">
+              <summary>What do these measurements mean?</summary>
+              <dl>
+                <dt>Drag force · mN</dt>
+                <dd>
+                  The estimated push from the air. In the same wind, a smaller
+                  number means less air resistance. Compare the cars’ bars to
+                  see the difference.
+                </dd>
+                <dt>Frontal area · cm²</dt>
+                <dd>
+                  The area of the model’s shadow facing the incoming air. Choose
+                  Front on the model to see that shadow.
+                </dd>
+                <dt>Estimated Cd</dt>
+                <dd>
+                  A number describing drag relative to frontal area and air
+                  conditions. It helps compare shapes alongside their front
+                  shadows and drag forces.
+                </dd>
+                <dt>Reynolds number</dt>
+                <dd>
+                  A number based on air speed, density, the model’s length and
+                  the air’s viscosity. It helps describe the flow conditions.
+                </dd>
+              </dl>
+            </details>
             {saved && (
               <section className="baseline">
                 <div className="row">
                   <h2>Baseline</h2>
-                  <button className="link" onClick={() => pin(null)}>
+                  <button className="link" onClick={clearBaseline}>
                     Clear
                   </button>
                 </div>
@@ -956,6 +1109,7 @@ export default function App() {
                   {(saved.result.drag_force_newtons * 1000).toPrecision(4)} mN
                 </strong>
                 {run &&
+                  saved !== run &&
                   (same
                     ? " · Current drag change " +
                       (
@@ -966,6 +1120,14 @@ export default function App() {
                       ).toFixed(1) +
                       "%"
                     : " · Match the baseline air conditions to compare.")}
+                <div className="race-tools">
+                  <button
+                    disabled={!!problem}
+                    onClick={() => enterRace([saved.setup, s])}
+                  >
+                    Race baseline vs current model
+                  </button>
+                </div>
               </section>
             )}
             {run?.result.flow_warning && (

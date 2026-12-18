@@ -1,31 +1,38 @@
+import { finish, motion, type Drag } from "./racePhysics";
 import { submitSimulation } from "./simulation";
 import type { Model } from "./types";
 
-export const mass = 5 * 0.028349523125; // avoirdupois ounces to kg, assembled
-export const foot = 0.3048;
-export const finish = 32 * foot;
-const drop = 4 * foot,
-  pitch = (27 * Math.PI) / 180,
-  radius = 2;
-export const slope = (drop - radius * (1 - Math.cos(pitch))) / Math.sin(pitch);
-export const flat = slope + radius * pitch;
-
-// The track is parameterized by distance along its surface in metres.
-export function track(s: number) {
-  const straight = Math.min(s, slope);
-  const angle = Math.max(0, pitch - Math.max(0, s - slope) / radius);
-  const x =
-    straight * Math.cos(pitch) +
-    radius * (Math.sin(pitch) - Math.sin(angle)) +
-    Math.max(0, s - flat);
-  const z =
-    drop -
-    straight * Math.sin(pitch) -
-    radius * (Math.cos(angle) - Math.cos(pitch));
-  return { x, z, angle };
+export const ounce = 0.028349523125;
+export type Tuning = { ounces: number; balance: number }; // percent from rear axle
+export const defaults: Tuning = { ounces: 5, balance: 50 };
+export const mass = defaults.ounces * ounce;
+export const standardWheelbase = 111.125; // mm, 4 3/8 inches
+export function validTuning(value?: Tuning): value is Tuning {
+  return (
+    !!value &&
+    Number.isInteger(value.ounces * 10) &&
+    value.ounces >= 3 &&
+    value.ounces <= 6 &&
+    Number.isInteger(value.balance) &&
+    value.balance >= -10 &&
+    value.balance <= 100
+  );
 }
-
-export type Drag = { quadratic: number; skin: number };
+export type LaneInput = {
+  drag: Drag;
+  tuning: Tuning;
+  wheelbase: number;
+  noseToRear: number;
+};
+export {
+  foot,
+  finish,
+  track,
+  slope,
+  flat,
+  airDrag,
+  type Drag,
+} from "./racePhysics";
 const cache = new WeakMap<Model, Drag>();
 export async function resistance(model: Model, signal: AbortSignal) {
   const known = cache.get(model);
@@ -56,28 +63,7 @@ export async function resistance(model: Model, signal: AbortSignal) {
 }
 
 export const raceStep = 0.001;
-const gravity = 9.80665;
-const inertia = 4 * 0.0026 * 0.65;
-
-export function airDrag(drag: Drag, v: number) {
-  return drag.quadratic * v * v + drag.skin * v ** 1.5;
-}
-
-function forces(drag: Drag, s: number, v: number) {
-  const { angle, z } = track(s);
-  const normal =
-    mass *
-    (gravity * Math.cos(angle) +
-      (s > slope && s < flat ? (v * v) / radius : 0));
-  const air = airDrag(drag, v);
-  const rolling = 0.012 * normal;
-  const acceleration =
-    (mass * gravity * Math.sin(angle) - rolling - air) / (mass + inertia);
-  const energy = mass * gravity * z + 0.5 * (mass + inertia) * v * v;
-  return { angle, air, rolling, acceleration, energy };
-}
-
-export type RaceSample = ReturnType<typeof forces> & {
+export type RaceSample = ReturnType<ReturnType<typeof motion>["sample"]> & {
   t: number;
   s: number;
   v: number;
@@ -104,27 +90,52 @@ export function interpolate(
   };
 }
 
-export function runLane(drag: Drag) {
+export function runLane(
+  drag: Drag,
+  tuning = defaults,
+  wheelbase = standardWheelbase,
+  noseToRear = 152.4,
+) {
+  if (
+    !validTuning(tuning) ||
+    !Number.isFinite(wheelbase) ||
+    wheelbase <= 0 ||
+    !Number.isFinite(noseToRear) ||
+    noseToRear < wheelbase
+  )
+    throw Error("Check the weight, balance and wheelbase.");
+  const mass = tuning.ounces * ounce;
+  const noseToCG = (noseToRear - (tuning.balance * wheelbase) / 100) / 1000;
+  const model = motion(mass, noseToCG, drag);
   const history: RaceSample[] = [
-    { ...forces(drag, 0, 0), t: 0, s: 0, v: 0, airLoss: 0, rollingLoss: 0 },
+    { ...model.sample(0, 0), t: 0, airLoss: 0, rollingLoss: 0 },
   ];
+  // In the supported, two-axle model the static front load fraction
+  // is the balance fraction. End the run at release only for negative load.
+  if (tuning.balance < 0)
+    return laneFromRecord({
+      noseToCG,
+      time: 0,
+      peak: history[0],
+      history,
+      failed: "Front lifted",
+    });
   let time = Infinity;
   let previous = history[0];
   let peak = previous;
+  let u = 0;
   for (let i = 1; i <= 15000; i++) {
-    const v = Math.max(0, previous.v + raceStep * previous.acceleration);
-    const ds = (raceStep * (v + previous.v)) / 2;
-    const s = previous.s + ds;
-    const current = forces(drag, s, v);
+    const current = model.step(previous.s, u, raceStep);
+    u = current.u;
+    const s = current.s;
+    const ds = s - previous.s;
     const sample = {
-      ...current,
+      ...model.sample(s, u),
       t: i * raceStep,
-      s,
-      v,
-      airLoss: previous.airLoss + (ds * (previous.air + current.air)) / 2,
-      rollingLoss:
-        previous.rollingLoss + (ds * (previous.rolling + current.rolling)) / 2,
+      airLoss: previous.airLoss + current.air,
+      rollingLoss: previous.rollingLoss + current.rolling,
     };
+    const v = sample.v;
     history.push(sample);
     if (previous.s < finish && s >= finish)
       time = (i - 1 + (finish - previous.s) / ds) * raceStep;
@@ -135,16 +146,24 @@ export function runLane(drag: Drag) {
   if (!Number.isFinite(time))
     throw Error("This model stopped short. Try a smaller body.");
 
-  return laneFromRecord({ time, peak, history });
+  return laneFromRecord({ noseToCG, time, peak, history });
 }
 
 export type LaneRecord = {
+  noseToCG: number;
+  failed?: string;
   time: number;
   peak: RaceSample;
   history: RaceSample[];
 };
 
-export function laneFromRecord({ time, peak, history }: LaneRecord) {
+export function laneFromRecord({
+  noseToCG,
+  time,
+  peak,
+  history,
+  failed,
+}: LaneRecord) {
   function at(t: number) {
     const index = Math.min(Math.max(0, t / raceStep), history.length - 1);
     const i = Math.floor(index);
@@ -157,7 +176,16 @@ export function laneFromRecord({ time, peak, history }: LaneRecord) {
       b = history[index];
     return a.t + ((b.t - a.t) * (distance - a.s)) / (b.s - a.s);
   }
-  return { time, peak, history, at, timeAt, position: (t: number) => at(t).s };
+  return {
+    noseToCG,
+    time,
+    peak,
+    history,
+    failed,
+    at,
+    timeAt,
+    position: (t: number) => at(t).s,
+  };
 }
 
 export type Lane = ReturnType<typeof runLane>;

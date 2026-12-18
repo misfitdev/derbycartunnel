@@ -1,7 +1,7 @@
 import { entrants, fittings, fitWheels } from "../src/lib/garage";
 import { objects } from "../src/lib/objects";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import {
   BoxGeometry,
   Mesh,
@@ -15,7 +15,10 @@ import { finish, foot, mass, runLane, track } from "../src/lib/race";
 
 test("equal mass, measured distance, coasting and deterministic finish", () => {
   expect(mass).toBeCloseTo(0.141747615625, 10);
-  expect(track(0).z - track(finish).z).toBeCloseTo(4 * foot, 10);
+  expect(track(0).z - track(finish).z).toBeCloseTo(
+    ((48 - (8 * 5) / 11) * foot) / 12,
+    10,
+  );
   expect(track(finish).angle).toBe(0);
   const a = runLane({ quadratic: 0.0004, skin: 0.00005 });
   const b = runLane({ quadratic: 0.001, skin: 0.00005 });
@@ -311,32 +314,34 @@ test("adding and removing cars keeps one to four occupied tracks", async ({
 
 test("a staged race can start in fullscreen", async ({ page }) => {
   await page.goto("/#race");
-  await page.getByRole("button", { name: "Fullscreen", exact: true }).click();
-  const stage = page.locator(".race-stage:fullscreen");
-  const graph = stage.locator(".race-graph");
-  await expect(graph).toBeInViewport({ ratio: 1 });
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const graph = page.locator(".race-graph");
   await expect(graph.locator("polyline, .graph-focus")).toHaveCount(0);
-  await expect(stage.locator(".graph-point")).toHaveCount(0);
-  await expect(stage.getByRole("button", { name: "Zoom in" })).toBeDisabled();
-  await stage
+  await page
     .getByRole("combobox", { name: "Graph" })
     .selectOption({ label: "Gap between racers" });
-  await graph.click();
-  const bounds = await graph.boundingBox();
-  await stage.getByRole("button", { name: "Play", exact: true }).click();
+  await button("Fullscreen").click();
+  const stage = page.locator(".race-stage:fullscreen");
+  await expect(stage.locator(".starting-grid")).toBeInViewport({ ratio: 1 });
+  await expect(stage.locator(".race-graph,table")).toHaveCount(0);
+  await expect(stage.locator(".race-options")).toBeInViewport({ ratio: 1 });
+  const track = stage.locator(".track-window");
+  const bounds = await track.boundingBox();
+  expect(bounds!.height).toBeGreaterThan(360);
+  await button("Play").click();
   await expect(stage.locator(".countdown")).toBeVisible({ timeout: 15000 });
-  expect(await graph.boundingBox()).toEqual(bounds);
-  await expect(graph.locator("polyline")).toHaveCount(0);
-  await stage.getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(graph.locator("polyline")).toHaveCount(1);
-  expect(await graph.boundingBox()).toEqual(bounds);
-  await stage.getByRole("button", { name: "Zoom in" }).click();
-  await stage.getByRole("button", { name: "New Race" }).click();
+  await button("Pause").click();
+  await expect(stage.locator(".starting-grid")).toHaveCSS("opacity", "0.62");
+  expect(await track.boundingBox()).toEqual(bounds);
+  await button("Exit fullscreen").click();
+  await expect(button("Resume")).toBeVisible();
   await expect(graph).toBeVisible();
+  await expect(graph.locator("polyline")).toHaveCount(1);
+  await button("New Race").click();
+  await expect(page.locator(".starting-grid")).toHaveCSS("opacity", "1");
   await expect(graph.locator("polyline, .graph-focus")).toHaveCount(0);
-  await expect(
-    stage.getByRole("button", { name: "Reset zoom" }),
-  ).toBeDisabled();
+  await expect(button("Reset zoom")).toBeDisabled();
 });
 
 test("the selected lineup, including an uploaded car, survives refresh", async ({
@@ -405,7 +410,7 @@ test("Play reuses the recording until New Race returns to the lineup", async ({
   await expect(result).toBeVisible({ timeout: 20000 });
   await expect(red).toBeDisabled();
   await page.locator(".race-comparison").scrollIntoViewIfNeeded();
-  await expect(red).toBeInViewport({ ratio: 1 });
+  await expect(red).not.toBeInViewport();
   await page
     .locator(".race-stage")
     .evaluate((el) => el.scrollIntoView({ block: "start" }));
@@ -449,12 +454,19 @@ test("changing a car compares its finish time with the previous race", async ({
   await page
     .getByLabel("Red Track", { exact: true })
     .selectOption({ label: "Wedge" });
+  await page.getByLabel("Red weight").fill("4.9");
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect(page.getByText("Since the previous race")).toBeVisible({
     timeout: 20000,
   });
   await expect(page.locator(".race-previous")).toContainText(
     "Red Track changed from Uncut block to Wedge",
+  );
+  await expect(page.locator(".race-previous")).toContainText(
+    "changed weight from 5.0 to 4.9 oz",
+  );
+  await expect(page.locator(".race-previous")).toContainText(
+    "more than one thing",
   );
   await expect(
     page.getByRole("img", { name: /Front shadow of Wedge/ }),
@@ -501,13 +513,15 @@ test("the four-car finish fits and ranks cars at a shared speed", async ({
     for (const element of [
       page.locator(".starting-grid"),
       page.locator(".race-hud"),
-      page.locator(".race-graph"),
+      fullscreen ? page.locator(".race-options") : page.locator(".race-graph"),
       button("Slow replay"),
       button("Show first finish"),
     ]) {
       await expect(element).toBeInViewport({ ratio: 1 });
     }
   }
+  await expect(stage.locator("table,.race-graph")).toHaveCount(0);
+  await button("Exit fullscreen").click();
   const rows = page
     .getByRole("table", { name: "Simulated finish order" })
     .locator("tbody tr");
@@ -541,6 +555,58 @@ test("New Race cancels staging and preserves the lineup", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+async function kitBody(page: Page, fraction: number) {
+  const shot = await page.locator(".track-window canvas").screenshot();
+  // Measure the green kit body, excluding the timing overlay.
+  return page.evaluate(
+    async ({ png, fraction }) => {
+      const img = new Image();
+      img.src = "data:image/png;base64," + png;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      const w = (canvas.width = img.width),
+        h = (canvas.height = Math.floor(img.height * fraction));
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const { data } = ctx.getImageData(0, 0, w, h);
+      let pixels = 0,
+        left = w,
+        right = -1;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 1] > data[i] + 25 && data[i + 1] > data[i + 2] + 25) {
+          pixels++;
+          const x = (i / 4) % w;
+          left = Math.min(left, x);
+          right = Math.max(right, x);
+        }
+      }
+      return { width: right - left + 1, pixels };
+    },
+    { png: shot.toString("base64"), fraction },
+  );
+}
+
+test("spectator cameras keep the kit racer visible above the timers", async ({
+  page,
+}) => {
+  test.setTimeout(45000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/#race");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Play").click();
+  await button("Pause").click();
+  for (const mode of ["Trackside", "Grandstand"]) {
+    await button(mode).click();
+    for (const time of ["0", "1.115", "1.929", "2.718"]) {
+      await page.getByLabel("Race playhead").fill(time);
+      const body = await kitBody(page, 0.67);
+      expect(body.width, mode + " at " + time).toBeGreaterThan(55);
+      expect(body.pixels, mode + " at " + time).toBeGreaterThan(500);
+    }
+  }
+});
+
 test("photo finish keeps the kit racer's projected length through the ramp transition", async ({
   page,
 }) => {
@@ -556,33 +622,9 @@ test("photo finish keeps the kit racer's projected length through the ramp trans
   await button("Play").click();
   await expect(page.locator(".race-result")).toBeVisible({ timeout: 20000 });
   const lengths: number[] = [];
-  for (const time of ["1.009", "1.115", "1.237"]) {
+  for (const time of ["0.580", "1.115", "1.750"]) {
     await page.getByLabel("Race playhead").fill(time);
-    const shot = await page.locator(".track-window canvas").screenshot();
-    // Measure the green kit body, excluding the timing overlay.
-    lengths.push(
-      await page.evaluate(async (png) => {
-        const img = new Image();
-        img.src = "data:image/png;base64," + png;
-        await img.decode();
-        const canvas = document.createElement("canvas");
-        const w = (canvas.width = img.width),
-          h = (canvas.height = Math.floor(img.height / 2));
-        const ctx = canvas.getContext("2d")!;
-        ctx.drawImage(img, 0, 0);
-        const { data } = ctx.getImageData(0, 0, w, h);
-        let left = w,
-          right = -1;
-        for (let i = 0; i < data.length; i += 4) {
-          if (data[i + 1] > data[i] + 25 && data[i + 1] > data[i + 2] + 25) {
-            const x = (i / 4) % w;
-            left = Math.min(left, x);
-            right = Math.max(right, x);
-          }
-        }
-        return right - left + 1;
-      }, shot.toString("base64")),
-    );
+    lengths.push((await kitBody(page, 0.5)).width);
   }
   expect(Math.min(...lengths)).toBeGreaterThan(60);
   expect(
@@ -617,7 +659,10 @@ test("telemetry highlights, zooms the selected interval and estimates full-size 
     (await axis.first().boundingBox())!.y,
   );
   const speed = page.locator(".graph-readout strong").first();
-  await expect(speed).toContainText("10.050 mph");
+  const duration = Number(
+    await page.getByLabel("Race playhead").getAttribute("max"),
+  );
+  await expect(speed).toContainText("8.033 mph");
   const box = (await graph.boundingBox())!;
   const move = (fraction: number) =>
     page.mouse.move(box.x + box.width * fraction, box.y + 55);
@@ -627,21 +672,21 @@ test("telemetry highlights, zooms the selected interval and estimates full-size 
   await expect(graph.locator("rect")).toBeVisible();
   await page.mouse.up();
   await expect(button("Reset zoom")).toBeEnabled();
-  expect(parseFloat(await axis.last().innerText())).toBeGreaterThan(9);
+  expect(parseFloat(await axis.last().innerText())).toBeGreaterThan(7);
   const start = parseFloat(
     await page.locator(".graph-time span").first().innerText(),
   );
-  expect(start).toBeCloseTo(2.019, 2);
+  expect(start).toBeCloseTo(duration * 0.75, 2);
   const plot = (await graph.boundingBox())!;
   await graph.click({ position: { x: plot.width / 2, y: 55 } });
   expect(
     parseFloat(await page.getByLabel("Race playhead").inputValue()),
-  ).toBeCloseTo(2.354, 2);
+  ).toBeCloseTo(duration * 0.8745, 2);
   await page.mouse.move(0, 0);
   const value = async () =>
     parseFloat((await speed.innerText()).match(/[0-9]+\.[0-9]+/)![0]);
   const derby = await value();
-  const relativeSpeed = page.getByRole("button", { name: /Relative speed/ });
+  const relativeSpeed = page.getByRole("button", { name: /Speed scaled to/ });
   await relativeSpeed.click();
   await expect(relativeSpeed).toHaveAttribute("aria-pressed", "true");
   const hudSpeed = await page.locator(".timers small").first().innerText();
@@ -735,14 +780,19 @@ test("graph preview leaves replay markers and measurements alone until a click",
   await page.mouse.down();
   await move(0.5);
   await page.mouse.up();
-  await expect(page.locator(".race-stage input[type=range]")).toHaveCount(1);
+  await expect(
+    page.locator(".race-stage input[type=range]:not(.car-tuning input)"),
+  ).toHaveCount(1);
   await expect(
     page.locator(".track-wrap + .race-timeline input"),
   ).toBeVisible();
   const bounds = page.locator(".graph-time span");
   const low = parseFloat(await bounds.first().innerText()),
     high = parseFloat(await bounds.last().innerText());
-  expect(high - low).toBeCloseTo(0.273, 2);
+  expect(high - low).toBeCloseTo(
+    Number(await main.getAttribute("max")) * 0.1,
+    2,
+  );
   await button("Zoom in").click();
   await button("Zoom out").click();
   expect(parseFloat(await bounds.first().innerText())).toBe(low);
@@ -780,4 +830,43 @@ test("graph preview leaves replay markers and measurements alone until a click",
   await main.fill("0.5");
   await expect(button("Reset zoom")).toBeDisabled();
   await expect(caption).toContainText("0.500 s");
+});
+
+test("the uncut block shows pressure inside its flat nose at the finish", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/#race");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await page
+    .getByLabel("Blue Track", { exact: true })
+    .selectOption({ label: "Curved racer" });
+  await button("Grandstand").click();
+  await button("Fullscreen").click();
+  await button("Surface pressure").click();
+  await expect(button("Stop overlays")).toHaveCount(0, { timeout: 15000 });
+  await button("Play").click();
+  await expect(page.locator(".race-hud")).toContainText(/Race recorded/i, {
+    timeout: 15000,
+  });
+  const image = await page.locator(".track-window canvas").screenshot();
+  const warmth = await page.evaluate(async (png) => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + png;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    // In this fixed Grandstand shot the front face spans x=594..651.
+    // Red minus green is ~52 at the center, versus ~22 if only the
+    // corners are sampled. Average a patch clear of the track and wheels.
+    const { data } = ctx.getImageData(611, 272, 20, 12);
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += data[i] - data[i + 1];
+    return sum / (data.length / 4);
+  }, image.toString("base64"));
+  expect(warmth).toBeGreaterThan(40);
 });

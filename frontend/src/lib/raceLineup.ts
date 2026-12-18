@@ -1,3 +1,4 @@
+import { defaults, validTuning, type Tuning } from "./race";
 import { fittings, wheelHardware, type Entry, type Hardware } from "./garage";
 import { parse } from "./model";
 import { Float32BufferAttribute } from "three";
@@ -5,6 +6,7 @@ import { trackNames, type TrackName, type TrackRacer } from "./raceTracks";
 
 type SavedCar = {
   track: TrackName;
+  tuning?: Tuning;
   builtin?: string;
   file?: File;
   name: string;
@@ -26,11 +28,16 @@ function database(): Promise<IDBDatabase> {
 
 let pendingSave = Promise.resolve();
 
-export function saveLineup(cars: TrackRacer[], builtins: Entry[]) {
+export function saveLineup(
+  cars: TrackRacer[],
+  builtins: Entry[],
+  settings: Partial<Record<TrackName, Tuning>>,
+) {
   const saved: SavedCar[] = cars.map((car) => {
     const builtin = builtins.find((entry) => entry.model === car.model);
     return {
       track: car.track,
+      tuning: settings[car.track],
       builtin: builtin?.name,
       file: builtin ? undefined : car.model.file,
       name: car.name,
@@ -66,7 +73,7 @@ export function saveLineup(cars: TrackRacer[], builtins: Entry[]) {
 
 export async function loadLineup(
   builtins: Entry[],
-): Promise<TrackRacer[] | undefined> {
+): Promise<(TrackRacer & { tuning: Tuning })[] | undefined> {
   const db = await database();
   let saved: SavedCar[] | undefined;
   try {
@@ -91,7 +98,8 @@ export async function loadLineup(
   return Promise.all(
     saved.map(async (car) => {
       const builtin = builtins.find((entry) => entry.name === car.builtin);
-      if (builtin) return { ...builtin, track: car.track };
+      const tuning = validTuning(car.tuning) ? car.tuning : defaults;
+      if (builtin) return { ...builtin, track: car.track, tuning };
       if (!car.file) throw Error("The saved car file is unavailable.");
       const model = parse(
         await car.file.arrayBuffer(),
@@ -107,6 +115,7 @@ export async function loadLineup(
       if (car.hardware) fittings.set(model, car.hardware);
       return {
         track: car.track,
+        tuning,
         name: car.name,
         mounted: car.mounted,
         drag: car.drag,

@@ -1,11 +1,18 @@
-import { runLane, type Drag, type LaneRecord } from "./race";
+import { runLane, type LaneInput, type LaneRecord } from "./race";
 
-self.onmessage = ({ data }: MessageEvent<Drag[]>) => {
+self.onmessage = ({ data }: MessageEvent<LaneInput[]>) => {
   try {
-    const records: LaneRecord[] = data.map((drag) => {
-      const { time, peak, history } = runLane(drag);
-      return { time, peak, history };
-    });
+    const records: LaneRecord[] = data.map(
+      ({ drag, tuning, wheelbase, noseToRear }) => {
+        const { noseToCG, time, peak, history, failed } = runLane(
+          drag,
+          tuning,
+          wheelbase,
+          noseToRear,
+        );
+        return { noseToCG, time, peak, history, failed };
+      },
+    );
     self.postMessage({ records });
   } catch (error) {
     self.postMessage({
